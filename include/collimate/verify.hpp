@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "collimate/book.hpp"
-#include "collimate/fast_book.hpp"
 #include "collimate/sinks.hpp"
 #include "collimate/types.hpp"
 
@@ -95,12 +94,16 @@ class Lockstep {
     const u64 added = e.tag == 'A' ? e.ref : e.tag == 'U' ? e.aux : 0;
     const Links now = added ? v0_.links(added) : Links{};
     // Every order whose links this update can change. Dead ones read as zeros.
-    const std::array<u64, 6> refs{e.ref, added, old.prev_ref, old.next_ref, now.prev_ref, now.next_ref};
-    std::array<Links, 6> links;
-    for (std::size_t i = 0; i < refs.size(); ++i) links[i] = refs[i] ? v0_.links(refs[i]) : Links{};
+    const std::array<u64, 6> refs{e.ref, e.tag == 'U' ? e.aux : 0, old.prev_ref, old.next_ref, now.prev_ref,
+                                  now.next_ref};
+    std::array<Links, 6> links{
+        e.tag == 'A' ? now : (e.tag == 'D' || e.tag == 'U') ? Links{} : v0_.links(e.ref), now};
+    for (std::size_t i = 2; i < refs.size(); ++i)
+      if (refs[i]) links[i] = v0_.links(refs[i]);
     const Links& at = old.live ? old : now;
-    const u32 px = added ? e.px : at.price;
-    const std::array<LevelView, 2> levels{v0_.level(e.loc, at.side, at.price), v0_.level(e.loc, at.side, px)};
+    const u32 px = e.tag == 'U' ? e.px : at.price;
+    const LevelView lvl0 = v0_.level(e.loc, at.side, at.price);
+    const LevelView lvl1 = px != at.price ? v0_.level(e.loc, at.side, px) : lvl0;
     const std::array<Top, 2> tops{v0_.top(e.loc, Side::Bid), v0_.top(e.loc, Side::Ask)};
 
     return every_book([&](auto& b) -> const char* {
@@ -111,7 +114,8 @@ class Lockstep {
       if (got.deltas != want.deltas) return "delta";
       if (got.digest.value() != want.digest.value()) return "digest";
       if (b.top(e.loc, Side::Bid) != tops[0] || b.top(e.loc, Side::Ask) != tops[1]) return "top of book";
-      if (b.level(e.loc, at.side, at.price) != levels[0] || b.level(e.loc, at.side, px) != levels[1]) return "level";
+      if (b.level(e.loc, at.side, at.price) != lvl0 || (px != at.price && b.level(e.loc, at.side, px) != lvl1))
+        return "level";
       for (std::size_t i = 0; i < refs.size(); ++i)
         if (refs[i] && b.links(refs[i]) != links[i]) return "queue links";
       return nullptr;
@@ -169,8 +173,9 @@ std::vector<Event> shrink(std::vector<Event> events, Fails&& fails) {
   for (std::size_t chunk = std::max<std::size_t>(events.size() / 2, 1);;) {
     bool removed = false;
     for (std::size_t at = 0; at < events.size();) {
-      std::vector<Event> fewer(events.begin(), events.begin() + std::ptrdiff_t(at));
-      fewer.insert(fewer.end(), events.begin() + std::ptrdiff_t(std::min(at + chunk, events.size())), events.end());
+      std::vector<Event> fewer = events;
+      fewer.erase(fewer.begin() + std::ptrdiff_t(at),
+                  fewer.begin() + std::ptrdiff_t(std::min(at + chunk, events.size())));
       if (fails(fewer)) {
         events = std::move(fewer);
         removed = true;
