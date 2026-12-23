@@ -2,6 +2,7 @@
 // update. Then planted bugs, which the same comparison must find and shrink.
 // usage: diff_test [updates] [seeds]
 #include <cstdlib>
+#include <string_view>
 
 #include "check.hpp"
 #include "collimate/fast_book.hpp"
@@ -11,7 +12,7 @@ using namespace fixture;
 
 namespace {
 
-constexpr Caps kCaps{256, 64, kTraceLocates, 32};
+constexpr Caps kCaps{256, 72, kTraceLocates, 32};  // 3 symbols, 2 sides, 12 prices
 constexpr int kRingBits = 6;
 
 // Forgets an order when a newer one takes its ring slot.
@@ -35,23 +36,60 @@ struct StickyLadder : SortedLadder {
   void erase(Side, u32) {}
 };
 
-// Single-property mutants that verify each Lockstep comparison fires.
-using AuditedV2 = V2Book<AuditSink>;
-struct BadFill : AuditedV2 {
-  using AuditedV2::AuditedV2;
-  bool exec_px(u16 l, u64 r, u32 n, u64 m, u32 px, bool p) noexcept { return AuditedV2::exec_px(l, r, n, m, px, !p); }
+// One lie each, so each Lockstep check must report its own.
+struct Honest : V2Book<AuditSink> {
+  using Base = V2Book<AuditSink>;
+  using Base::Base;
 };
-struct BadTop : AuditedV2 { using AuditedV2::AuditedV2; Top top(u16, Side) const noexcept { return {}; } };
-struct BadLevel : AuditedV2 { using AuditedV2::AuditedV2; LevelView level(u16, Side, u32) const noexcept { return {}; } };
-struct BadLinks : AuditedV2 { using AuditedV2::AuditedV2; Links links(u64) const noexcept { return {}; } };
-struct BadStruct : AuditedV2 { using AuditedV2::AuditedV2; bool consistent() const { return false; } };
+struct BadFill : Honest {
+  using Honest::Honest;
+  bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) {
+    return Base::exec_px(loc, ref, n, match, px, !printable);
+  }
+};
+struct BadDelta : Honest {
+  using Honest::Honest;
+  bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) {
+    const bool ok = Base::exec_px(loc, ref, n, match, px, printable);
+    ++sink().deltas.back().old_qty;
+    return ok;
+  }
+};
+struct BadDigest : Honest {
+  using Honest::Honest;
+  bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) {
+    sink().digest.on_delta({ref, px, 0, 1, loc, Side::Bid});
+    return Base::exec_px(loc, ref, n, match, px, printable);
+  }
+};
+struct BadTop : Honest {
+  using Honest::Honest;
+  Top top(u16, Side) const { return {}; }
+};
+struct BadLevel : Honest {
+  using Honest::Honest;
+  LevelView level(u16, Side, u32) const { return {}; }
+};
+struct BadLinksOfRefZero : Honest {
+  using Honest::Honest;
+  Links links(u64 ref) const { return ref ? Base::links(ref) : Links{}; }
+};
+struct BadStructure : Honest {
+  using Honest::Honest;
+  bool consistent() const { return false; }
+};
+struct BadRows : Honest {
+  using Honest::Honest;
+  void walk(auto&&) const {}
+};
 
 template <class Book>
-void lockstep_catches() {
+void reports(std::string_view what) {
   Lockstep run(kTraceLocates, Book(kCaps));
-  const bool ok = run.step({10, 0, 50, 500, 1, 'A', u8(Side::Bid)}) &&
-                  run.step({10, 1, 10, 500, 1, 'C', 1}) && run.walk();
-  CHECK(!ok && run.mismatch());
+  const bool same = run.step({10, 0, 50, 500, 1, 'A', u8(Side::Bid)}) && run.step({10, 1, 10, 500, 1, 'C', 1}) &&
+                    run.step({0, 0, 5, 600, 1, 'A', u8(Side::Bid)}) && run.walk();
+  CHECK(same == what.empty());
+  CHECK(same || run.mismatch()->what == what);
 }
 
 template <class Make>
@@ -91,9 +129,13 @@ int main(int argc, char** argv) {
   finds_and_shrinks("sticky ladder", 2, [] {
     return FastBook<FlatRefIndex, StickyLadder, AuditSink>({256, 60'000, kTraceLocates, 60'000});
   });
-  lockstep_catches<BadFill>();
-  lockstep_catches<BadTop>();
-  lockstep_catches<BadLevel>();
-  lockstep_catches<BadLinks>();
-  lockstep_catches<BadStruct>();
+  reports<Honest>("");
+  reports<BadFill>("fill");
+  reports<BadDelta>("delta");
+  reports<BadTop>("top of book");
+  reports<BadLevel>("level");
+  reports<BadLinksOfRefZero>("queue links");
+  reports<BadStructure>("walk: structure");
+  reports<BadRows>("walk: queue rows");
+  reports<BadDigest>("walk: digest");
 }

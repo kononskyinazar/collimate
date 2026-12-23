@@ -1,24 +1,14 @@
-// Checks that malformed updates are rejected and that v2 and v2b do not allocate on replay.
-#include <cstdlib>
-#include <new>
+// Malformed updates are rejected, and a full book aborts.
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <csignal>
 
 #include "check.hpp"
 #include "collimate/fast_book.hpp"
 #include "trace.hpp"
 
 using namespace fixture;
-
-namespace {
-std::size_t allocations = 0;
-}
-
-[[gnu::noinline]] void* operator new(std::size_t n) {
-  ++allocations;
-  if (void* p = std::malloc(n ? n : 1)) return p;
-  throw std::bad_alloc();
-}
-[[gnu::noinline]] void operator delete(void* p) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -59,11 +49,16 @@ void rejects_malformed(Make&& make) {
   CHECK(book.add(1, 30, Side::Bid, kMax - 100, 500) && book.level(1, Side::Bid, 500).qty == kMax && book.consistent());
 }
 
-template <class Book>
-std::size_t replay_allocations(Book book, const std::vector<Event>& trace) {
-  const std::size_t before = allocations;
-  for (const Event& e : trace) CHECK(apply(book, e));
-  return allocations - before;
+// Three adds at three prices, in a child process.
+bool aborts(const Caps& c, u32 index_orders) {
+  const pid_t pid = fork();
+  if (pid == 0) {
+    V2Book<> b(c, FlatRefIndex(index_orders));
+    for (u32 i = 1; i <= 3; ++i) (void)b.add(1, i, Side::Bid, 1, i);
+    _exit(0);
+  }
+  int status = 0;
+  return waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
 }
 
 }  // namespace
@@ -73,8 +68,16 @@ int main() {
   rejects_malformed([] { return V2Book<>(kCaps); });
   rejects_malformed([] { return V2bBook<>(kCaps, RingRefIndex(kCaps.orders, 6)); });
 
-  const auto trace = make_trace(11, 50'000);
-  CHECK(replay_allocations(V1Book<>(kCaps), trace) > 0);  // the counter works
-  CHECK_EQ(replay_allocations(V2Book<>(kCaps), trace), 0u);
-  CHECK_EQ(replay_allocations(V2bBook<>(kCaps, RingRefIndex(kCaps.orders, 6)), trace), 0u);
+  Pool<Level, &Level::head> pool(3);
+  (void)pool.alloc("level"), (void)pool.alloc("level");
+  pool.free(2);
+  CHECK(pool.partitioned({false, true, false, false}));
+  CHECK(!pool.partitioned({false, true, true, false}));   // slot 2 is live and free
+  CHECK(!pool.partitioned({false, false, false, false}));  // slot 1 is neither
+
+  CHECK(!aborts({3, 3, 2, 3}, 4));
+  CHECK(aborts({2, 3, 2, 3}, 4));  // orders
+  CHECK(aborts({3, 2, 2, 3}, 4));  // levels
+  CHECK(aborts({3, 3, 2, 2}, 4));  // levels on one side
+  CHECK(aborts({3, 3, 2, 3}, 2));  // reference index
 }

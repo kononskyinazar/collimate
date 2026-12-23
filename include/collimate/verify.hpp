@@ -22,8 +22,6 @@ struct Event {
   u16 loc;
   char tag;
   u8 flag;  // A: side. C: printable
-  u32 pad = 0;
-  bool operator==(const Event&) const = default;
 };
 static_assert(sizeof(Event) == 32);
 
@@ -89,31 +87,25 @@ class Lockstep {
     v0_.sink().next_message();
     if (!apply(v0_, e)) return false;
 
-    const u64 added = e.tag == 'A' ? e.ref : e.tag == 'U' ? e.aux : 0;
-    const Links now = added ? v0_.links(added) : Links{};
+    const bool adds = e.tag == 'A' || e.tag == 'U';
+    const u64 added = e.tag == 'U' ? e.aux : e.ref;
+    const Links now = adds ? v0_.links(added) : Links{};
     // Every order whose links this update can change. Dead ones read as zeros.
-    const std::array<u64, 6> refs{e.ref, e.tag == 'U' ? e.aux : 0, old.prev_ref, old.next_ref, now.prev_ref, now.next_ref};
-    std::array<Links, 6> links{e.tag == 'A' ? now : (e.tag == 'D' || e.tag == 'U') ? Links{} : v0_.links(e.ref), now};
-    for (std::size_t i = 2; i < refs.size(); ++i)
-      if (refs[i]) links[i] = v0_.links(refs[i]);
+    const std::array<u64, 6> refs{e.ref, added, old.prev_ref, old.next_ref, now.prev_ref, now.next_ref};
     const Links& at = old.live ? old : now;
-    const u32 px = e.tag == 'U' ? e.px : at.price;
-    const LevelView lvl0 = v0_.level(e.loc, at.side, at.price);
-    const LevelView lvl1 = px != at.price ? v0_.level(e.loc, at.side, px) : lvl0;
-    const Top bid = v0_.top(e.loc, Side::Bid), ask = v0_.top(e.loc, Side::Ask);
+    const std::array<u32, 2> prices{at.price, adds ? e.px : at.price};
 
     return every_book([&](auto& b) -> const char* {
       b.sink().next_message();
       if (!apply(b, e)) return "rejected an update that v0 accepted";
-      const AuditSink &want = v0_.sink(), &got = b.sink();
-      if (got.fills != want.fills) return "fill";
-      if (got.deltas != want.deltas) return "delta";
-      if (got.digest.value() != want.digest.value()) return "digest";
-      if (b.top(e.loc, Side::Bid) != bid || b.top(e.loc, Side::Ask) != ask) return "top of book";
-      if (b.level(e.loc, at.side, at.price) != lvl0 || (px != at.price && b.level(e.loc, at.side, px) != lvl1))
-        return "level";
-      for (std::size_t i = 0; i < refs.size(); ++i)
-        if (refs[i] && b.links(refs[i]) != links[i]) return "queue links";
+      if (b.sink().fills != v0_.sink().fills) return "fill";
+      if (b.sink().deltas != v0_.sink().deltas) return "delta";
+      for (const Side s : {Side::Bid, Side::Ask})
+        if (b.top(e.loc, s) != v0_.top(e.loc, s)) return "top of book";
+      for (const u32 px : prices)
+        if (b.level(e.loc, at.side, px) != v0_.level(e.loc, at.side, px)) return "level";
+      for (const u64 ref : refs)
+        if (b.links(ref) != v0_.links(ref)) return "queue links";
       return nullptr;
     });
   }
@@ -121,18 +113,15 @@ class Lockstep {
   // Compares every queue of every book, and each book's own structure (SPEC §6.3).
   bool walk() {
     rows_.clear();
-    u64 digest = 0;
-    v0_.walk([&](const OrderRow& r) {
-      rows_.push_back(r);
-      digest += u64(r.qty) * DigestSink::G(r.ref, r.price, r.locate, r.side);
-    });
+    v0_.walk([&](const OrderRow& r) { rows_.push_back(r); });
+    const u64 digest = walk_digest(v0_);
     return every_book([&](auto& b) -> const char* {
+      if (!b.consistent()) return "walk: structure";  // first, because a cycle would trap b.walk
       std::size_t i = 0;
       bool same = true;
       b.walk([&](const OrderRow& r) { same = same && i < rows_.size() && rows_[i++] == r; });
       if (!same || i != rows_.size()) return "walk: queue rows";
-      if (b.sink().digest.value() != digest) return "walk: digest";
-      return b.consistent() ? nullptr : "walk: structure";
+      return b.sink().digest.value() == digest ? nullptr : "walk: digest";
     });
   }
 

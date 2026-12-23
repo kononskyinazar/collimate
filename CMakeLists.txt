@@ -33,6 +33,10 @@ endif()
 enable_testing()
 
 file(GLOB COLLIMATE_TESTS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/tests/*_test.cpp)
+if(COLLIMATE_SANITIZE)
+  # It replaces operator new, which the sanitizers intercept too.
+  list(FILTER COLLIMATE_TESTS EXCLUDE REGEX alloc_test)
+endif()
 foreach(src IN LISTS COLLIMATE_TESTS)
   get_filename_component(name ${src} NAME_WE)
   add_executable(${name} ${src})

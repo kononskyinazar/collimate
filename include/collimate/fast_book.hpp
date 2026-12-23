@@ -59,11 +59,15 @@ class Pool {
     return bump_++;
   }
   void free(u32 i) noexcept { v_[i].*Link = std::exchange(free_, i); }
-  // Audit only. A cycle in the free list makes the result wrong, not endless.
-  std::size_t used() const noexcept {
-    std::size_t n = 0;
-    for (u32 i = free_; i && n < v_.size(); i = v_[i].*Link) ++n;
-    return bump_ - 1 - n;
+  std::size_t size() const noexcept { return v_.size(); }
+  // Audit only. True if every slot handed out so far is either flagged in live
+  // or on the free list, and none is both.
+  bool partitioned(std::vector<bool> live) const {
+    for (u32 i = free_; i; i = v_[i].*Link) {
+      if (i >= bump_ || live[i]) return false;
+      live[i] = true;
+    }
+    return std::all_of(live.begin() + 1, live.begin() + bump_, [](bool b) { return b; });
   }
 
  private:
@@ -213,19 +217,19 @@ class SortedLadder {
   u32 find_or_create(Side s, u32 px, Make&& make) {
     auto& v = v_[u8(s)];
     const u32 key = key_of(s, px);
-    const std::size_t i = scan(v, key);
-    if (i && v[i - 1].key == key) [[likely]] return v[i - 1].lvl;
+    const auto i = scan(v, key);
+    if (i != v.begin() && i[-1].key == key) [[likely]] return i[-1].lvl;
     return insert_at(v, i, key, make());
   }
   void erase(Side s, u32 px) {
     auto& v = v_[u8(s)];
-    v.erase(v.begin() + std::ptrdiff_t(scan(v, key_of(s, px)) - 1));
+    v.erase(scan(v, key_of(s, px)) - 1);
   }
   u32 find(Side s, u32 px) const noexcept {
     const auto& v = v_[u8(s)];
     const u32 key = key_of(s, px);
-    const std::size_t i = scan(v, key);
-    return i && v[i - 1].key == key ? v[i - 1].lvl : 0;
+    const auto i = scan(v, key);
+    return i != v.begin() && i[-1].key == key ? i[-1].lvl : 0;
   }
   u32 best(Side s) const noexcept { return v_[u8(s)].empty() ? 0 : v_[u8(s)].back().lvl; }
   template <class F>
@@ -237,18 +241,19 @@ class SortedLadder {
   struct Entry {
     u32 key, lvl;
   };
-  [[gnu::noinline]] static u32 insert_at(std::vector<Entry>& v, std::size_t i, u32 key, u32 lvl) {
+  using Entries = std::vector<Entry>;
+  [[gnu::noinline]] static u32 insert_at(Entries& v, Entries::const_iterator i, u32 key, u32 lvl) {
     if (v.size() == v.capacity()) [[unlikely]] out_of_capacity("price ladder");
-    v.insert(v.begin() + std::ptrdiff_t(i), {key, lvl});
+    v.insert(i, {key, lvl});
     return lvl;
   }
   // One past the last entry whose key is >= key.
-  static std::size_t scan(const std::vector<Entry>& v, u32 key) noexcept {
-    std::size_t i = v.size();
-    while (i && v[i - 1].key < key) --i;
+  static Entries::const_iterator scan(const Entries& v, u32 key) noexcept {
+    auto i = v.end();
+    while (i != v.begin() && i[-1].key < key) --i;
     return i;
   }
-  std::array<std::vector<Entry>, 2> v_;
+  std::array<Entries, 2> v_;
 };
 
 struct Caps {
@@ -270,6 +275,8 @@ class FastBook {
   }
   explicit FastBook(const Caps& c, S sink = {}) requires std::constructible_from<Refs, u32>
       : FastBook(c, Refs(c.orders), std::move(sink)) {}
+  // Move only. A copied ladder would lose its reserved capacity.
+  FastBook(FastBook&&) = default;
 
   [[nodiscard]] bool add(u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
     if ((loc >= ladders_.size()) | (qty == 0)) [[unlikely]] return false;
@@ -341,7 +348,8 @@ class FastBook {
   // Structural walk (SPEC §6.3).
   bool consistent() const {
     bool ok = true;
-    std::size_t n_orders = 0, n_levels = 0;
+    std::size_t n_orders = 0;
+    std::vector<bool> live_orders(orders_.size()), live_levels(levels_.size());
     for (std::size_t loc = 0; loc < ladders_.size(); ++loc)
       for (const Side s : {Side::Bid, Side::Ask}) {
         u32 prev_lvl = 0;
@@ -350,7 +358,7 @@ class FastBook {
           ok = ok && lvl && L.head && ladders_[loc].find(s, L.price) == lvl &&
                (prev_lvl ? key_of(s, levels_[prev_lvl].price) < key_of(s, L.price) : ladders_[loc].best(s) == lvl);
           prev_lvl = lvl;
-          ++n_levels;
+          live_levels[lvl] = true;
           u64 qty = 0;
           u32 prev = 0;
           for (u32 i = L.head; ok && i; prev = i, i = orders_[i].next) {
@@ -358,13 +366,15 @@ class FastBook {
             ok = o.prev == prev && o.lvl == lvl && o.loc == loc && o.side == s && o.qty &&
                  (!prev || orders_[prev].ref < o.ref) && refs_.find(o.ref, orders_.data()) == i;
             qty += o.qty;
+            live_orders[i] = true;
             ++n_orders;
           }
           ok = ok && L.tail == prev && L.qty == qty;
         });
         if (!prev_lvl) ok = ok && ladders_[loc].best(s) == 0;
       }
-    return ok && refs_.count() == n_orders && orders_.used() == n_orders && levels_.used() == n_levels;
+    return ok && refs_.count() == n_orders && orders_.partitioned(std::move(live_orders)) &&
+           levels_.partitioned(std::move(live_levels));
   }
 
   S& sink() noexcept { return sink_; }
@@ -399,7 +409,7 @@ class FastBook {
   }
 
   void unlink(u32 i) noexcept {
-    const Order& o = orders_[i];
+    const Order o = orders_[i];  // a copy, so the writes below force no reloads
     Level& L = levels_[o.lvl];
     (o.prev ? orders_[o.prev].next : L.head) = o.next;
     (o.next ? orders_[o.next].prev : L.tail) = o.prev;

@@ -39,17 +39,16 @@ int run(wire::Bytes bytes, Book book) {
   const wire::Result r = scan_into(bytes, book, [] { return true; });
   const auto ns = u64(std::chrono::nanoseconds(std::chrono::steady_clock::now() - start).count());
   if (!r) return failed(r.error());
-  std::size_t live = 0;
-  book.walk([&](const OrderRow&) { ++live; });
-  // Unwarmed and unpinned, page faults included. Not a benchmark (SPEC §7).
   const bool ok = book.consistent();
+  std::size_t live = 0;
+  if (ok) book.walk([&](const OrderRow&) { ++live; });
+  // Unwarmed and unpinned, page faults included. Not a benchmark (SPEC §7).
   std::printf("frames\t%llu\nlive_orders\t%zu\ndigest\t%016llx\nconsistent\t%d\nrough_ns_per_frame\t%llu\n", ull(*r),
               live, ull(book.sink().value()), ok, ull(*r ? ns / *r : 0));
   return ok ? 0 : 1;
 }
 
-// The locate's last 32 updates, after the older updates that created their
-// orders or rested at the last update's price.
+// Events that rebuild the failing locate: its live orders, then its last 32 updates.
 void dump_history(wire::Bytes bytes, u64 last_frame) {
   auto scan_to = [&](auto on_event) {
     u64 frame = 0;
@@ -68,15 +67,10 @@ void dump_history(wire::Bytes bytes, u64 last_frame) {
     std::printf("  {%llu, %llu, %u, %u, %u, '%c', %u},\n", ull(e.ref), ull(e.aux), e.qty, e.px, e.loc, e.tag, e.flag);
   };
   const std::size_t tail = history.size() - std::min<std::size_t>(history.size(), 32);
-  std::printf("updates of locate %u as Events, origins first:\n", last.loc);
-  for (std::size_t i = 0; i < tail; ++i) {
-    const Event& h = history[i];
-    if (h.tag != 'A' && h.tag != 'U') continue;
-    const u64 created = h.tag == 'A' ? h.ref : h.aux;
-    if (h.px == last.px || std::any_of(history.begin() + std::ptrdiff_t(tail), history.end(),
-                                       [&](const Event& e) { return e.ref == created; }))
-      print(h);
-  }
+  V0Book<> before(std::size_t{last.loc} + 1);
+  for (std::size_t i = 0; i < tail; ++i) (void)apply(before, history[i]);
+  std::printf("locate %u, live orders, then its last updates:\n", last.loc);
+  before.walk([&](const OrderRow& r) { print({r.ref, 0, r.qty, r.price, r.locate, 'A', u8(r.side)}); });
   for (std::size_t i = tail; i < history.size(); ++i) print(history[i]);
 }
 
@@ -90,7 +84,8 @@ int diff(wire::Bytes bytes) {
   const bool ok = r && books.walk();
   if (const auto& m = books.mismatch()) {
     std::printf("MISMATCH %s: %s\n", kNames[m->book], m->what);
-    dump_history(bytes, r ? *r : r.error().frame);
+    // A walk finds damage that the latest update need not have caused.
+    if (!std::string_view(m->what).starts_with("walk")) dump_history(bytes, r.error().frame);
   }
   if (!r) return failed(r.error());
 

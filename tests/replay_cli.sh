@@ -13,6 +13,7 @@ del='\000\023D\000\001\000\000'$z6'\000\000\000\000\000\000\000\007'
 printf "$add" >"$dir/one.itch"
 for book in v0 v1 v2 v2b; do
   "$replay" --book=$book "$dir/one.itch" >"$dir/$book" || fail "$book exited nonzero"
+  grep -Eqx 'digest	[0-9a-f]{16}' "$dir/$book" || fail "$book printed no digest"
   grep -qx 'live_orders	1' "$dir/$book" || fail "$book: $(cat "$dir/$book")"
   [ "$(grep digest "$dir/$book")" = "$(grep digest "$dir/v0")" ] || fail "$book has another digest than v0"
 done

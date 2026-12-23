@@ -12,7 +12,7 @@ using namespace collimate;
 inline constexpr u16 kTraceLocates = 3;
 
 // Valid adversarial trace: 3 symbols, 6 prices, ring and low-32-bit ref
-// collisions, older references, same-price replaces, and pool-slot reuse.
+// collisions, older references, references that wrap below 0, same-price replaces, and pool-slot reuse.
 inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
   std::mt19937_64 rng(seed);
   // Not std::uniform_int_distribution, whose results differ between libraries.
@@ -28,7 +28,7 @@ inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
   };
   std::vector<Live> live;
   std::unordered_set<u64> used;
-  u64 next = 1'000;
+  u64 next = 0;
   auto fresh = [&] {
     for (;;) {
       u64 ref = next += pick(1, 3);
