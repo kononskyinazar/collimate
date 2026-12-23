@@ -138,4 +138,7 @@ int main(int argc, char** argv) {
   reports<BadStructure>("walk: structure");
   reports<BadRows>("walk: queue rows");
   reports<BadDigest>("walk: digest");
+  // A live order 0 makes step() walk.
+  Lockstep zero(kTraceLocates, BadStructure(kCaps));
+  CHECK(zero.step({1, 0, 5, 500, 1, 'A', 0}) && !zero.step({0, 0, 5, 500, 1, 'A', 0}) && zero.mismatch());
 }

@@ -24,7 +24,7 @@ void* counted(void* p) {
 [[gnu::noinline]] void* operator new(std::size_t n) { return counted(std::malloc(n ? n : 1)); }
 [[gnu::noinline]] void* operator new(std::size_t n, std::align_val_t a) {
   const auto align = std::size_t(a);
-  return counted(std::aligned_alloc(align, (n + align - 1) / align * align));
+  return counted(std::aligned_alloc(align, ((n ? n : 1) + align - 1) / align * align));
 }
 [[gnu::noinline]] void operator delete(void* p) noexcept { std::free(p); }
 [[gnu::noinline]] void operator delete(void* p, std::size_t) noexcept { std::free(p); }

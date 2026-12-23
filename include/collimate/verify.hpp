@@ -95,7 +95,7 @@ class Lockstep {
     const Links& at = old.live ? old : now;
     const std::array<u32, 2> prices{at.price, adds ? e.px : at.price};
 
-    return every_book([&](auto& b) -> const char* {
+    const bool same = every_book([&](auto& b) -> const char* {
       b.sink().next_message();
       if (!apply(b, e)) return "rejected an update that v0 accepted";
       if (b.sink().fills != v0_.sink().fills) return "fill";
@@ -108,6 +108,8 @@ class Lockstep {
         if (b.links(ref) != v0_.links(ref)) return "queue links";
       return nullptr;
     });
+    // Links report "no neighbour" as reference 0, so a live order 0 needs a full walk.
+    return same && (!v0_.live(0) || walk());
   }
 
   // Compares every queue of every book, and each book's own structure (SPEC §6.3).
