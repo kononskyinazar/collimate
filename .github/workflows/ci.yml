@@ -8,11 +8,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # The sanitizer job builds against libc++ 18: Clang 18 reports __cpp_concepts=201907L,
-  # so libstdc++ hides std::expected and the configure probe fails.
-  CLANG: clang++-18
-
 jobs:
   gcc-release:
     runs-on: ubuntu-24.04
@@ -27,9 +22,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # libc++ 18: Clang 18 reports __cpp_concepts=201907L, so libstdc++ hides std::expected.
       - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-18 libc++-18-dev libc++abi-18-dev libclang-rt-18-dev
       - run: >
-          cmake --preset dev -DCMAKE_CXX_COMPILER="$CLANG"
+          cmake --preset dev -DCMAKE_CXX_COMPILER=clang++-18
           -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++
       - run: cmake --build --preset dev
       - run: ctest --preset dev
@@ -38,8 +34,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Ubuntu's libFuzzer runtime is built against libstdc++, and Clang 18 is
-      # too old for libstdc++'s std::expected (__cpp_concepts < 202002L).
+      # Ubuntu's libFuzzer runtime links libstdc++, which needs Clang 19+ for std::expected.
       - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-19 libclang-rt-19-dev
       - run: cmake --preset fuzz -DCMAKE_CXX_COMPILER=clang++-19
       - run: cmake --build --preset fuzz --target fuzz_scan
