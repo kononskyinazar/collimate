@@ -123,6 +123,7 @@ void clean_day() {
   CHECK_EQ(f.exec_gated.execs, u64(2));
   CHECK_EQ(f.exec_gated.at_head, u64(1));
   CHECK_EQ(f.exec_behind_younger_head, u64(0));
+  CHECK_EQ(f.exec_gated_at_min_ref, u64(1));
   CHECK_EQ(f.crossed.size(), std::size_t{2});
   CHECK(f.crossed[0].at == "S 'Q'" && f.crossed[0].examples.empty());
   const CrossSnapshot& eof = f.crossed[1];
@@ -170,6 +171,7 @@ void broken_day() {
   CHECK_EQ(f.exec_all, u64(2));
   CHECK_EQ(f.exec_all_at_head, u64(1));
   CHECK_EQ(f.exec_behind_younger_head, u64(1));
+  CHECK_EQ(f.exec_all_at_min_ref, u64(2));
   CHECK_EQ(f.exec_gated.execs, u64(0));
   CHECK(f.reconciles);
 

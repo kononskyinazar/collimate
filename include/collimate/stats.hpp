@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "collimate/book.hpp"
@@ -208,7 +209,7 @@ struct Window {
 // A9, measured by the app around a plain scan + V0Book replay of a
 // pre-touched read-only mapping.
 struct Residency {
-  u64 mapped_bytes = 0;
+  u64 file_bytes = 0, mapped_bytes = 0;  // mapped_bytes < file_bytes: a prefix window
   u64 page_bytes = 0;
   Usage pretouch;
   Usage replay;
@@ -280,6 +281,7 @@ struct Facts {
   bool reconciles = false;
   ExecModel exec_gated;
   u64 exec_all = 0, exec_all_at_head = 0, exec_behind_younger_head = 0;
+  u64 exec_gated_at_min_ref = 0, exec_all_at_min_ref = 0;
   std::vector<CrossSnapshot> crossed;
   std::vector<std::string> names;  // R stock symbol per locate, trimmed
 
@@ -371,26 +373,42 @@ class Analyzer {
     if constexpr (std::same_as<M, wire::OrderExecuted>) {
       const Links o = book_.links(m.ref());
       const u64 head_ref = o.live ? book_.level(o.locate, o.side, o.price).head_ref : 0;
-      book_.set_continuous_trading(gate_.continuous(loc));
+      const u64 min_ref = o.live ? min_ref_of(o, head_ref) : 0;
+      const bool continuous = gate_.continuous(loc);
+      book_.set_continuous_trading(continuous);
       const bool ok = wire::project(book_, m);
       f_.exec_all += ok;
       f_.exec_all_at_head += ok && head_ref == m.ref();
       f_.exec_behind_younger_head += ok && head_ref > m.ref();
+      f_.exec_all_at_min_ref += ok && min_ref == m.ref();
+      f_.exec_gated_at_min_ref += ok && continuous && min_ref == m.ref();
       return ok;
     }
     return wire::project(book_, m);
   }
+
+  static u64 level_key(u16 loc, Side s, u32 px) noexcept { return u64(loc) << 33 | u64(s) << 32 | px; }
 
   // The order ahead of a just-appended order must have a smaller ref for
   // FIFO order to equal ref order within the level (SPEC §6.3).
   bool appended(bool ok, u64 ref, char tag, u64 frame, u64 ts) {
     if (!ok) return false;
     ++f_.level_appends;
-    if (const u64 prev = book_.links(ref).prev_ref; prev != 0 && prev >= ref) {
+    if (const Links l = book_.links(ref); l.prev_ref != 0 && l.prev_ref >= ref) {
       ++f_.level_fifo_inversions;
-      if (!f_.first_fifo_inversion) f_.first_fifo_inversion = RefStep{frame, tag, ref, prev, ts};
+      if (!f_.first_fifo_inversion) f_.first_fifo_inversion = RefStep{frame, tag, ref, l.prev_ref, ts};
+      inverted_levels_.insert(level_key(l.locate, l.side, l.price));
     }
     return true;
+  }
+
+  // A level that never took an inversion holds strictly ascending refs, so
+  // its head is its minimum; only levels that did are walked.
+  u64 min_ref_of(const Links& o, u64 head_ref) const {
+    if (!inverted_levels_.contains(level_key(o.locate, o.side, o.price))) return head_ref;
+    u64 lo = head_ref;
+    for (u64 r = head_ref; r != 0; r = book_.links(r).next_ref) lo = std::min(lo, r);
+    return lo;
   }
 
   void issue(u16 loc, u64 ref, char tag, u64 frame, u64 ts) {
@@ -441,7 +459,7 @@ class Analyzer {
   }
 
   void on_delta(const Delta& d) {
-    const u64 k = u64(d.locate) << 33 | u64(d.side) << 32 | d.price;
+    const u64 k = level_key(d.locate, d.side, d.price);
     u64& q = level_qty_[k];
     const bool created = q == 0;
     q = q + d.new_qty - d.old_qty;
@@ -452,6 +470,7 @@ class Analyzer {
       touch(d.locate, d.side);
     } else if (q == 0) {
       level_qty_.erase(k);
+      inverted_levels_.erase(k);
       L.erase(d.price, key_of(d.side, d.price));
       touch(d.locate, d.side);
     }
@@ -505,6 +524,7 @@ class Analyzer {
   TradingGate gate_;
   std::vector<std::array<SideLevels, 2>> sides_;
   std::unordered_map<u64, u64, Mix> level_qty_;
+  std::unordered_set<u64, Mix> inverted_levels_;
   std::vector<u64> seen_;
   std::vector<u64> last_ref_;
   std::vector<RingSim> rings_;
@@ -558,8 +578,8 @@ inline std::optional<u32> window_w(const Histogram& h) {
 }
 
 inline std::string stock_of(const Facts& f, u16 loc) {
-  const std::string& s = f.names[loc];
-  return std::format("{}({})", s.empty() ? "?" : s, loc);
+  const bool named = loc < f.names.size() && !f.names[loc].empty();
+  return std::format("{}({})", named ? f.names[loc] : "?", loc);
 }
 
 inline std::vector<Finding> findings(const Facts& f) {
@@ -712,9 +732,13 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   if (const auto& res = f.residency) {
     const Usage& d = res->replay;
-    Finding& r = row("A9", "full day stays resident on 16 GB during scan + v0 replay (PROVISIONAL until W4)",
+    const std::string scope = res->mapped_bytes == res->file_bytes
+                                  ? std::string("the full day stays")
+                                  : std::format("the first {} bytes stay", res->mapped_bytes);
+    Finding& r = row("A9", std::format("{} resident during scan + v0 replay (PROVISIONAL until W4)", scope),
                      pass_if(d.clean()));
-    r.numbers = {{"a9.mapped_bytes", res->mapped_bytes},
+    r.numbers = {{"a9.file_bytes", res->file_bytes},
+                 {"a9.mapped_bytes", res->mapped_bytes},
                  {"a9.memsize_bytes", res->memsize_bytes},
                  {"a9.replay_major_faults", d.major_faults},
                  {"a9.replay_pageins", d.pageins},
@@ -734,7 +758,7 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a9.largest_clean_bytes", res->largest_clean.bytes},
                  {"a9.peak_rss_bytes", res->peak_rss_bytes},
                  {"a9.resident_bytes_after", res->resident_bytes_after}};
-    r.notes.push_back("deltas across the replay only, after a read of one byte per page of the whole mapping");
+    r.notes.push_back("deltas across the replay only, after a read of one byte per page of the measured bytes");
     r.notes.push_back("largest clean window = longest run of consecutive chunks with all three deltas 0");
     r.notes.push_back("provisional: v0's std containers stand in for the real arenas; re-run in W4");
   } else {
@@ -775,9 +799,14 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"exec.all_at_head", f.exec_all_at_head},
                  {"exec.ungated", f.exec_all - m.execs},
                  {"exec.ungated_at_head", f.exec_all_at_head - m.at_head},
-                 {"exec.not_head_older_than_head", f.exec_behind_younger_head}};
+                 {"exec.not_head_older_than_head", f.exec_behind_younger_head},
+                 {"exec.gated_at_min_ref", f.exec_gated_at_min_ref},
+                 {"exec.gated_at_min_ref_ppm", ppm(f.exec_gated_at_min_ref, m.execs)},
+                 {"exec.all_at_min_ref", f.exec_all_at_min_ref}};
     r.notes.push_back(std::format("gated share {}, all E {}", pct(m.at_head, m.execs),
                                   pct(f.exec_all_at_head, f.exec_all)));
+    r.notes.push_back(std::format("ref-priority model (head = smallest live ref in the level): gated {}, all E {}",
+                                  pct(f.exec_gated_at_min_ref, m.execs), pct(f.exec_all_at_min_ref, f.exec_all)));
     r.notes.push_back("not_head_older_than_head = all E (gated or not) whose order is not v0's head but has a "
                       "smaller ref than the head: NASDAQ gave it priority by ref, not by arrival");
     r.notes.push_back("gate: an accepted E counts iff market hours are open (last S event 'Q', until 'M') and its "
