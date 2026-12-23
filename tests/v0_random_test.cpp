@@ -72,7 +72,6 @@ int main(int argc, char** argv) {
   auto qty = [&] { return u32(pick(1, 4)) == 1 ? u32(pick(1, 5)) : u32(pick(1, 1000)); };
 
   V0Book<DigestSink> b(kLocates);
-  b.set_continuous_trading(true);
   Model m;
   u64 next_ref = 1, rejected = 0, execs = 0, at_head = 0;
   auto fresh_ref = [&] {

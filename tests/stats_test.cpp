@@ -108,8 +108,7 @@ void clean_day() {
   CHECK(f.level_inserts == 13 && f.level_non_tail_inserts == 0 && f.refs_non_increasing_in_locate == 0);
   CHECK(f.max_level_qty == 110 && f.violations.total() == 0 && f.reconciles);
 
-  CHECK(f.exec_gated == (ExecModel{2, 2}) && f.exec_behind_younger_head == 0 && f.exec_gated_at_min_ref == 2);
-  CHECK(!f.first_off_model && f.crossed.size() == 2 && f.crossed[0].at == "S 'Q'" && f.crossed[0].examples.empty());
+  CHECK(f.execs == (ExecModel{2, 2}) && f.crossed.size() == 2 && f.crossed[0].at == "S 'Q'" && f.crossed[0].examples.empty());
   const CrossSnapshot& eof = f.crossed[1];
   CHECK(eof.crossed_other == 1 && eof.locked_trading == 1 && eof.examples.size() == 2);
   CHECK(f.names[eof.examples[0].loc] == "MSFT");
@@ -132,7 +131,7 @@ void older_ref_keeps_priority() {
 
   CHECK(f.refs_non_increasing == 2 && f.level_inserts == 4 && f.level_non_tail_inserts == 2);
   CHECK(f.first_non_tail_insert->ref == 10 && f.first_non_tail_insert->prev_max == 30);
-  CHECK(f.exec_gated == (ExecModel{2, 2}) && f.exec_gated_at_min_ref == 2 && !f.first_off_model);
+  CHECK(f.execs == (ExecModel{2, 2}));
   CHECK(f.removal_issue_distance.count() == 1 && f.removal_issue_distance.max() == 1 && f.removal_span.max() == 20);
   CHECK(row(findings(f), "A1").verdict == Verdict::pass);
 }
@@ -156,9 +155,7 @@ void broken_day() {
   CHECK(f.level_inserts == 3 && f.level_non_tail_inserts == 2 && f.first_non_tail_insert->ref == 5 &&
         f.first_non_tail_insert->prev_max == 10);
   CHECK(f.violations.duplicate_ref == 1 && f.violations.wrong_locate == 1 && f.violations.total() == 2 && f.rejected == 2);
-  CHECK(f.exec_all == 2 && f.exec_all_at_head == 1 && f.exec_behind_younger_head == 0 && f.exec_all_at_min_ref == 1);
-  CHECK(f.exec_gated == (ExecModel{2, 1}) && f.exec_gated_at_min_ref == 1 && f.reconciles);
-  CHECK(f.first_off_model->frame == 8 && f.first_off_model->ref == 10 && f.first_off_model->prev_max == 5);
+  CHECK(f.execs == (ExecModel{2, 1}) && f.reconciles);
 
   const auto t = findings(f);
   for (const char* id : {"A1", "A5", "A6", "v0"}) CHECK(row(t, id).verdict == Verdict::fail);

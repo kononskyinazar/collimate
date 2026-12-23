@@ -80,7 +80,7 @@ struct ShareFlow {
   bool operator==(const ShareFlow&) const = default;
 };
 
-// Accepted E messages during continuous trading (SPEC §6.4).
+// Accepted E messages, and those that hit the head of their level (SPEC §6.4).
 struct ExecModel {
   u64 execs = 0;
   u64 at_head = 0;
@@ -128,10 +128,8 @@ class V0Book {
   bool exec(u16 loc, u64 ref, u32 n, u64 match) {
     Locator* o = find_shares(loc, ref, n);
     if (!o) return false;
-    if (continuous_) {
-      ++model_.execs;
-      model_.at_head += level_of(*o).queue.begin() == o->pos;
-    }
+    ++model_.execs;
+    model_.at_head += level_of(*o).queue.begin() == o->pos;
     sink_.on_fill({ref, match, n, o->price, loc, o->side, true});
     flow_.executed += n;
     reduce(ref, *o, n);
@@ -179,8 +177,6 @@ class V0Book {
     insert(loc, new_ref, s, qty, px);
     return true;
   }
-
-  void set_continuous_trading(bool on) noexcept { continuous_ = on; }
 
   Top top(u16 loc, Side s) const {
     if (loc >= books_.size()) return {};
@@ -325,7 +321,6 @@ class V0Book {
   Violations violations_;
   ShareFlow flow_;
   ExecModel model_;
-  bool continuous_ = false;
 };
 
 }  // namespace collimate

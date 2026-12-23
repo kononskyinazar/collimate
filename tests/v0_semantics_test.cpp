@@ -186,19 +186,15 @@ void replace_semantics() {
 }
 
 void exec_model_flows_and_move() {
-  // Continuous-trading gate and ref-priority head tracking.
+  // Every accepted E counts, and at_head follows ref priority.
   {
     Book b = seed(B, 5000, {{10, 100}, {20, 100}, {5, 100}});
-    CHECK(b.exec(L, 5, 10, 1) && b.exec_model() == ExecModel{});
-    b.set_continuous_trading(true);
     CHECK(b.exec(L, 10, 1, 2) && b.exec_model() == (ExecModel{1, 0}));
     CHECK(b.exec_px(L, 5, 10, 3, 5000, true) && b.exec_model() == (ExecModel{1, 0}));
     CHECK(!b.exec(L, 5, 1000, 4) && b.exec_model() == (ExecModel{1, 0}));
-    CHECK(b.exec(L, 5, 80, 5) && b.exec_model() == (ExecModel{2, 1}));
+    CHECK(b.exec(L, 5, 90, 5) && b.exec_model() == (ExecModel{2, 1}));
     CHECK(b.add(L, 15, B, 100, 5000) && b.exec(L, 10, 99, 6) && b.exec_model() == (ExecModel{3, 2}));
     CHECK(b.exec(L, 15, 100, 7) && b.exec_model() == (ExecModel{4, 3}));
-    b.set_continuous_trading(false);
-    CHECK(b.exec(L, 20, 1, 8) && b.exec_model() == (ExecModel{4, 3}));
     settled(b);
   }
 

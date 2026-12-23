@@ -172,26 +172,6 @@ class RingSim {
   u64 lookups_ = 0, spill_lookups_ = 0, evictions_ = 0, spill_ = 0, peak_spill_ = 0;
 };
 
-// SPEC §6.4 gate: S open ('Q'..'M'), H state 'T', and no NASDAQ operational halt.
-class TradingGate {
- public:
-  void system(char code) noexcept {
-    if (code == 'Q') open_ = true;
-    if (code == 'M') open_ = false;
-  }
-  void trading(u16 loc, char state) noexcept { state_[loc] = state; }
-  void operational(u16 loc, char market, char action) noexcept {
-    if (market == 'Q') op_halted_[loc] = action == 'H';
-  }
-  bool continuous(u16 loc) const noexcept { return open_ && state_[loc] == 'T' && !op_halted_[loc]; }
-  char state(u16 loc) const noexcept { return state_[loc] ? state_[loc] : '?'; }
-
- private:
-  bool open_ = false;
-  std::array<char, kLocates> state_{};
-  std::array<bool, kLocates> op_halted_{};
-};
-
 struct RefStep {
   u64 frame;
   char tag;
@@ -240,7 +220,7 @@ struct Facts {
   // A1, A5
   u64 refs_issued = 0, refs_non_increasing = 0, refs_reused = 0;
   u64 refs_non_increasing_in_locate = 0, level_inserts = 0, level_non_tail_inserts = 0;
-  std::optional<RefStep> first_non_increasing, first_in_locate, first_non_tail_insert, first_off_model;
+  std::optional<RefStep> first_non_increasing, first_in_locate, first_non_tail_insert;
   u64 ref_min = ~u64(0), ref_max = 0;
   bool reuse_exact = true;
 
@@ -262,16 +242,14 @@ struct Facts {
   std::array<u16, kWindows.size()> peak_overflow_loc{}, policy_peak_overflow_loc{};
 
   // A8
-  Histogram distance, distance_continuous;
+  Histogram distance;
   u64 dist_sub_penny = 0, dist_empty_side = 0, dist_improves = 0;
 
   // EOF
   ShareFlow shares;
   u64 live_shares = 0, live_orders_eof = 0, live_levels_eof = 0;
   bool reconciles = false;
-  ExecModel exec_gated;
-  u64 exec_all = 0, exec_all_at_head = 0, exec_behind_younger_head = 0;
-  u64 exec_gated_at_min_ref = 0, exec_all_at_min_ref = 0;
+  ExecModel execs;
   std::vector<CrossSnapshot> crossed;
   std::vector<std::string> names;
   std::optional<Residency> residency;
@@ -279,7 +257,7 @@ struct Facts {
 
 class Analyzer {
  public:
-  Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), last_ref_(kLocates) {
+  Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), last_ref_(kLocates), state_(kLocates, '?') {
     f_.names.resize(kLocates);
     levels_.reserve(1u << 20);
     add_seq_.reserve(1u << 22);
@@ -297,12 +275,9 @@ class Analyzer {
       if (!on_book(m, frame)) ++f_.rejected;
       settle();
     } else if constexpr (std::same_as<M, wire::SystemEvent>) {
-      gate_.system(m.event_code());
       if (m.event_code() == 'Q' || m.event_code() == 'M') snapshot(std::format("S '{}'", m.event_code()));
     } else if constexpr (std::same_as<M, wire::TradingAction>) {
-      gate_.trading(m.locate(), m.trading_state());
-    } else if constexpr (std::same_as<M, wire::OperationalHalt>) {
-      gate_.operational(m.locate(), m.market_code(), m.halt_action());
+      state_[m.locate()] = m.trading_state();
     } else if constexpr (std::same_as<M, wire::StockDirectory>) {
       std::string s(m.stock());
       s.erase(s.find_last_not_of(' ') + 1);
@@ -317,7 +292,7 @@ class Analyzer {
     f_.shares = book_.shares();
     f_.live_shares = book_.live_shares();
     f_.reconciles = book_.reconciles();
-    f_.exec_gated = book_.exec_model();
+    f_.execs = book_.exec_model();
     f_.live_orders_eof = book_.live_orders();
     f_.live_levels_eof = levels_.size();
     snapshot("EOF");
@@ -330,10 +305,6 @@ class Analyzer {
   // power-of-two buckets with identity std::hash<u64>.
   struct Mix {
     std::size_t operator()(u64 x) const noexcept { return static_cast<std::size_t>(DigestSink::G(x, 0, 0, Side::Bid)); }
-  };
-  struct LevelState {
-    u64 qty = 0;
-    bool reordered = false;
   };
   struct Tap {
     Analyzer* a;
@@ -368,7 +339,6 @@ class Analyzer {
       ++f_.level_non_tail_inserts;
       note_first(f_.first_non_tail_insert, frame, M::tag, ref, book_.level(l.locate, l.side, l.price).tail_ref,
                  m.timestamp());
-      levels_[level_key(l.locate, l.side, l.price)].reordered = true;
     }
     ++f_.priced;
     if (px >= kDollar) {
@@ -382,9 +352,7 @@ class Analyzer {
     } else {
       const u32 key = key_of(s, px);
       f_.dist_improves += key < *best;
-      const u64 d = ticks_from_best(*best, key);
-      f_.distance.add(d);
-      if (gate_.continuous(loc)) f_.distance_continuous.add(d);
+      f_.distance.add(ticks_from_best(*best, key));
     }
     return true;
   }
@@ -401,21 +369,6 @@ class Analyzer {
       return apply_priced(m, m.new_ref(), book_.links(m.ref()).side, m.price(), frame);
     }
     lookup(m.ref());
-    if constexpr (std::same_as<M, wire::OrderExecuted>) {
-      const Links o = book_.links(m.ref());
-      const u64 head = o.live ? book_.level(o.locate, o.side, o.price).head_ref : 0;
-      const u64 min_ref = o.live ? min_ref_of(o, head) : 0;
-      const bool cont = gate_.continuous(loc);
-      book_.set_continuous_trading(cont);
-      const bool ok = wire::project(book_, m);
-      f_.exec_all += ok;
-      f_.exec_all_at_head += ok && head == m.ref();
-      f_.exec_behind_younger_head += ok && head > m.ref();
-      f_.exec_all_at_min_ref += ok && min_ref == m.ref();
-      f_.exec_gated_at_min_ref += ok && cont && min_ref == m.ref();
-      if (ok && cont && min_ref != m.ref()) note_first(f_.first_off_model, frame, M::tag, m.ref(), min_ref, m.timestamp());
-      return ok;
-    }
     return wire::project(book_, m);
   }
 
@@ -423,16 +376,6 @@ class Analyzer {
     if (!book_.live(ref)) return;
     ++f_.live_lookups;
     for (RingSim& r : rings_) r.lookup(ref);
-  }
-
-  // Levels that only took tail inserts have arrival order == ref order. Walk
-  // reordered levels explicitly so min_ref does not rely on v0's queue order.
-  u64 min_ref_of(const Links& o, u64 head) const {
-    const auto it = levels_.find(level_key(o.locate, o.side, o.price));
-    if (it == levels_.end() || !it->second.reordered) return head;
-    u64 lo = head;
-    for (u64 r = head; r != 0; r = book_.links(r).next_ref) lo = std::min(lo, r);
-    return lo;
   }
 
   void issue(u16 loc, u64 ref, char tag, u64 frame, u64 ts) {
@@ -462,7 +405,7 @@ class Analyzer {
 
   void on_delta(const Delta& d) {
     const u64 k = level_key(d.locate, d.side, d.price);
-    u64& q = levels_[k].qty;
+    u64& q = levels_[k];
     const bool created = q == 0;
     q = q + d.new_qty - d.old_qty;
     f_.max_level_qty = std::max(f_.max_level_qty, q);
@@ -495,9 +438,9 @@ class Analyzer {
       const auto loc = static_cast<u16>(i);
       const Top bid = book_.top(loc, Side::Bid), ask = book_.top(loc, Side::Ask);
       if (bid.qty == 0 || ask.qty == 0 || bid.price < ask.price) continue;
-      const bool locked = bid.price == ask.price, trading = gate_.state(loc) == 'T';
+      const bool locked = bid.price == ask.price, trading = state_[i] == 'T';
       ++(locked ? (trading ? c.locked_trading : c.locked_other) : (trading ? c.crossed_trading : c.crossed_other));
-      if (c.examples.size() < 4) c.examples.push_back({loc, bid, ask, gate_.state(loc)});
+      if (c.examples.size() < 4) c.examples.push_back({loc, bid, ask, state_[i]});
     }
   }
 
@@ -519,11 +462,11 @@ class Analyzer {
 
   Facts f_;
   V0Book<Tap> book_;
-  TradingGate gate_;
   std::vector<std::array<TrackedSide, 2>> sides_;
-  std::unordered_map<u64, LevelState, Mix> levels_;
+  std::unordered_map<u64, u64, Mix> levels_;
   std::unordered_map<u64, u64, Mix> add_seq_;
   std::vector<u64> seen_, last_ref_;
+  std::vector<char> state_;  // last H trading state
   std::vector<RingSim> rings_;
   u64 issued_max_ = 0, added_ = 0;
   std::array<std::pair<u16, Side>, 4> touched_{};
@@ -611,13 +554,10 @@ inline std::vector<Finding> findings(const Facts& f) {
       r.numbers.push_back({std::format("types.{}.{}", s.tag, s.name), f.types[static_cast<u8>(s.tag)]});
   }
   {
-    const ExecModel& m = f.exec_gated;
-    Finding& r = row("A1", "every gated E hits the smallest live ref of its level (v0 head)",
-                     seen(m.execs, f.exec_gated_at_min_ref == m.execs && m.at_head == m.execs));
-    r.numbers = {{"a1.gated_execs", m.execs},
-                 {"a1.gated_at_min_ref", f.exec_gated_at_min_ref},
-                 {"a1.gated_at_min_ref_ppm", ppm(f.exec_gated_at_min_ref, m.execs)},
-                 {"a1.gated_at_v0_head", m.at_head},
+    const ExecModel& m = f.execs;
+    Finding& r = row("A1", "every E hits the head of its level", seen(m.execs, m.at_head == m.execs));
+    r.numbers = {{"a1.execs", m.execs},
+                 {"a1.execs_at_head", m.at_head},
                  {"a1.issued", f.refs_issued},
                  {"a1.non_increasing", f.refs_non_increasing},
                  {"a1.non_increasing_within_locate", f.refs_non_increasing_in_locate},
@@ -627,14 +567,11 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a1.ref_min", f.refs_issued ? f.ref_min : 0},
                  {"a1.ref_max", f.ref_max},
                  {"a1.density_ppm", f.refs_issued ? ppm(f.refs_issued, f.ref_max - f.ref_min + 1) : 0}};
-    r.notes.push_back(std::format("gated E at min ref {}, at v0 head {}", pct(f.exec_gated_at_min_ref, m.execs),
-                                  pct(m.at_head, m.execs)));
     auto step = [&](std::string_view what, const std::optional<RefStep>& s, std::string_view rel) {
       if (s)
         r.notes.push_back(std::format("first {}: frame {} ({}) ref {} {} {} at t={}ns", what, s->frame, s->tag, s->ref,
                                       rel, s->prev_max, s->timestamp));
     };
-    step("off-model gated E", f.first_off_model, "while min ref is");
     step("day-wide decrease", f.first_non_increasing, "after day max");
     step("within-locate decrease", f.first_in_locate, "after locate max");
     step("non-tail insert", f.first_non_tail_insert, "ahead of tail");
@@ -727,15 +664,11 @@ inline std::vector<Finding> findings(const Facts& f) {
     Finding& r = row("A8", "p99.9 of A/F/U distance-from-best fits a supported W (64..4096)",
                      seen(f.distance.count(), w.has_value()));
     r.numbers = {{"a8.W", w.value_or(kWindows.back())}};
-    auto dist = [&](std::string_view pre, const Histogram& g) {
-      r.numbers.push_back({std::format("{}samples", pre), g.count()});
-      add_quantiles(r, pre, g);
-      r.numbers.push_back({std::format("{}W_rule", pre), window_w(g).value_or(0)});
-      for (const u32 x : kWindows)
-        r.numbers.push_back({std::format("{}below_W{}_ppm", pre, x), ppm(g.below(x), g.count())});
-    };
-    dist("a8.", f.distance);
-    dist("a8.continuous.", f.distance_continuous);
+    r.numbers.push_back({"a8.samples", f.distance.count()});
+    add_quantiles(r, "a8.", f.distance);
+    r.numbers.push_back({"a8.W_rule", w.value_or(0)});
+    for (const u32 x : kWindows)
+      r.numbers.push_back({std::format("a8.below_W{}_ppm", x), ppm(f.distance.below(x), f.distance.count())});
     r.numbers.insert(r.numbers.end(), {{"a8.improves_best", f.dist_improves},
                                        {"a8.excluded_sub_penny", f.dist_sub_penny},
                                        {"a8.excluded_empty_side", f.dist_empty_side}});
@@ -799,26 +732,6 @@ inline std::vector<Finding> findings(const Facts& f) {
                                       x.bid.price == x.ask.price ? "locked" : "crossed", x.state, x.bid.price,
                                       x.bid.qty, x.ask.price, x.ask.qty));
     }
-  }
-  {
-    const ExecModel& m = f.exec_gated;
-    Finding& r = row("exec_at_head", "E hits the head of its level during continuous trading (SPEC §6.4)",
-                     Verdict::info);
-    r.numbers = {{"exec.gated", m.execs},
-                 {"exec.gated_at_head", m.at_head},
-                 {"exec.gated_at_head_ppm", ppm(m.at_head, m.execs)},
-                 {"exec.all", f.exec_all},
-                 {"exec.all_at_head", f.exec_all_at_head},
-                 {"exec.ungated", f.exec_all - m.execs},
-                 {"exec.ungated_at_head", f.exec_all_at_head - m.at_head},
-                 {"exec.not_head_older_than_head", f.exec_behind_younger_head},
-                 {"exec.gated_at_min_ref", f.exec_gated_at_min_ref},
-                 {"exec.gated_at_min_ref_ppm", ppm(f.exec_gated_at_min_ref, m.execs)},
-                 {"exec.all_at_min_ref", f.exec_all_at_min_ref}};
-    r.notes.push_back(std::format("v0 head: gated {}, all E {}", pct(m.at_head, m.execs),
-                                  pct(f.exec_all_at_head, f.exec_all)));
-    r.notes.push_back(std::format("min ref: gated {}, all E {}", pct(f.exec_gated_at_min_ref, m.execs),
-                                  pct(f.exec_all_at_min_ref, f.exec_all)));
   }
   return t;
 }
