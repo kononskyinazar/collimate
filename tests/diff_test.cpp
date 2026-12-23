@@ -4,6 +4,7 @@
 #include <cstdlib>
 
 #include "check.hpp"
+#include "collimate/fast_book.hpp"
 #include "trace.hpp"
 
 using namespace fixture;
@@ -15,7 +16,7 @@ constexpr int kRingBits = 6;
 
 // Forgets an order when a newer one takes its ring slot.
 struct LeakyRing {
-  std::vector<u32> ring = std::vector<u32>(64);
+  std::array<u32, 64> ring{};
   u32 find(u64 ref, const Order* pool) const {
     const u32 i = ring[ref % 64];
     return i && pool[i].ref == ref ? i : 0;

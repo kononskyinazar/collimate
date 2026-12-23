@@ -16,18 +16,16 @@ constexpr u32 kLive = 512;
 template <RefIndex Index>
 void stress(Index index, u64 seed, u64 low_mask) {
   std::mt19937_64 rng(seed);
-  std::vector<Order> pool(kLive + 1);
-  std::vector<u32> free_slots;
-  for (u32 i = 1; i <= kLive; ++i) free_slots.push_back(i);
+  Pool<Order, &Order::next> pool(kLive);
   std::unordered_map<u64, u32> want;
   std::vector<u64> live;
 
   for (int step = 0; step < 200'000; ++step) {
     if (live.empty() || (live.size() < kLive && rng() % 100 < 60)) {
-      const u64 ref = (rng() & ~u64{0xFFFFFFFF}) | (rng() & low_mask);
+      const u64 hi = rng() & ~u64{0xFFFFFFFF};
+      const u64 ref = hi | (rng() & low_mask);
       if (want.contains(ref)) continue;
-      const u32 i = free_slots.back();
-      free_slots.pop_back();
+      const u32 i = pool.alloc("test");
       pool[i].ref = ref;
       CHECK(index.insert(ref, i, pool.data()));
       want[ref] = i;
@@ -39,7 +37,7 @@ void stress(Index index, u64 seed, u64 low_mask) {
       CHECK_EQ(index.take(ref, pool.data()), want[ref]);
       CHECK_EQ(index.find(ref, pool.data()), 0u);
       CHECK_EQ(index.take(ref, pool.data()), 0u);
-      free_slots.push_back(want[ref]);
+      pool.free(want[ref]);
       want.erase(ref);
       live[at] = live.back();
       live.pop_back();

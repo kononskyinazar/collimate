@@ -2,24 +2,13 @@
 #include <vector>
 
 #include "check.hpp"
-#include "collimate/book.hpp"
+#include "collimate/verify.hpp"
 
 namespace fixture {
 
 using namespace collimate;
 
-struct Recorder {
-  DigestSink digest;
-  std::vector<Delta> deltas;
-  std::vector<Fill> fills;
-  void on_delta(const Delta& d) {
-    digest.on_delta(d);
-    deltas.push_back(d);
-  }
-  void on_fill(const Fill& f) { fills.push_back(f); }
-};
-
-using Book = V0Book<Recorder>;
+using Book = V0Book<AuditSink>;
 
 // Holds after every message, accepted or rejected.
 template <class B>

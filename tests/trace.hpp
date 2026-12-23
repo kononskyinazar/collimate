@@ -11,14 +11,16 @@ using namespace collimate;
 
 inline constexpr u16 kTraceLocates = 3;
 
-// Valid traffic built to hurt: 3 symbols, 6 prices, references that collide in
-// a small ring and in the low 32 bits, older references, same-price replaces,
-// and quick reuse of pool slots.
+// Valid adversarial trace: 3 symbols, 6 prices, ring and low-32-bit ref
+// collisions, older references, same-price replaces, and pool-slot reuse.
 inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
   std::mt19937_64 rng(seed);
   // Not std::uniform_int_distribution, whose results differ between libraries.
   auto pick = [&](u64 lo, u64 hi) { return lo + rng() % (hi - lo + 1); };
-  auto price = [&] { return u32(pick(1, 6) * 100 + (pick(0, 9) == 0 ? 1 : 0)); };
+  auto price = [&] {
+    const u64 p = pick(1, 6) * 100;
+    return u32(p + (pick(0, 9) == 0));
+  };
   struct Live {
     u64 ref;
     u16 loc;
@@ -30,8 +32,12 @@ inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
   auto fresh = [&] {
     for (;;) {
       u64 ref = next += pick(1, 3);
-      if (const u64 kind = pick(0, 9); kind == 0) ref -= pick(1, 900);
-      else if (kind == 1 && !live.empty()) ref = live[pick(0, live.size() - 1)].ref + (u64(1) << pick(6, 33));
+      if (const u64 kind = pick(0, 9); kind == 0) {
+        ref -= pick(1, 900);
+      } else if (kind == 1 && !live.empty()) {
+        const u64 base = live[pick(0, live.size() - 1)].ref;
+        ref = base + (u64(1) << pick(6, 33));
+      }
       if (used.insert(ref).second) return ref;
     }
   };

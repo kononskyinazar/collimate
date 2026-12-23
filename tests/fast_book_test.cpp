@@ -1,9 +1,9 @@
-// What a trace of valid updates cannot show: malformed updates are rejected,
-// and the replay path of v2 and v2b does not allocate.
+// Checks that malformed updates are rejected and that v2 and v2b do not allocate on replay.
 #include <cstdlib>
 #include <new>
 
 #include "check.hpp"
+#include "collimate/fast_book.hpp"
 #include "trace.hpp"
 
 using namespace fixture;
