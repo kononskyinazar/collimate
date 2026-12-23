@@ -22,6 +22,7 @@ class Feed {
     return head('A', 36, loc).num(ref).ch(s == Side::Bid ? 'B' : 'S').num(qty).text("X").num(px);
   }
   Feed& exec(u16 loc, u64 ref, u32 n) { return head('E', 31, loc).num(ref).num(n).num(u64(0)); }
+  Feed& cancel(u16 loc, u64 ref, u32 n) { return head('X', 23, loc).num(ref).num(n); }
   Feed& del(u16 loc, u64 ref) { return head('D', 19, loc).num(ref); }
   Feed& replace(u16 loc, u64 ref, u64 new_ref, u32 qty, u32 px) {
     return head('U', 35, loc).num(ref).num(new_ref).num(qty).num(px);
@@ -60,6 +61,13 @@ class Feed {
 const Finding& row(const std::vector<Finding>& t, std::string_view id) {
   for (const Finding& f : t)
     if (f.id == id) return f;
+  CHECK(false);
+  std::abort();
+}
+
+u64 number(const Finding& f, std::string_view key) {
+  for (const Number& n : f.numbers)
+    if (n.key == key) return n.value;
   CHECK(false);
   std::abort();
 }
@@ -144,7 +152,7 @@ void clean_day() {
   for (const RingFacts& g : f.rings) CHECK(g.evictions == 0 && g.ring_lookups == g.lookups);
 
   const auto t = findings(f);
-  for (const char* id : {"frames", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "v0", "shares"})
+  for (const char* id : {"frames", "A1", "A2", "A3", "A3-ring", "A4", "A5", "A6", "A7", "A8", "v0", "shares"})
     CHECK(row(t, id).verdict == (std::string_view(id) == "A2" ? Verdict::fail : Verdict::pass));
   CHECK(row(t, "A9").verdict == Verdict::unmeasured);
 }
@@ -300,6 +308,21 @@ void anchor_policy_at_w64() {
   CHECK_EQ(bid.overflow_at(bid_anchor, W), u64(0));
 }
 
+// A partial cancel is a ring lookup but no removal: the ring gate has
+// evidence, SPEC A3's removal claim has none.
+void lookup_without_removal() {
+  Feed feed;
+  feed.add(1, 1, Side::Ask, 100, 10000).cancel(1, 1, 10);
+  const Facts f = feed.run();
+  CHECK_EQ(f.removal_issue_distance.count(), u64(0));
+  const auto t = findings(f);
+  CHECK(row(t, "A3").verdict == Verdict::unmeasured);
+  CHECK_EQ(number(row(t, "A3"), "a3.removal_k_99"), u64(0));
+  CHECK_EQ(number(row(t, "A3"), "a3.removal_k_999"), u64(0));
+  CHECK(row(t, "A3-ring").verdict == Verdict::pass);
+  CHECK_EQ(number(row(t, "A3-ring"), "a3.k_99"), u64(kRingMin));
+}
+
 // SPEC 5.4 recenters when the side's best leaves the window, and a
 // non-whole-cent best is the side's best too: the anchor moves so its tick
 // (the nearest whole-cent price at or better than it) sits at W/8.
@@ -343,7 +366,7 @@ void rejected_only() {
   const auto t = findings(f);
   CHECK(row(t, "frames").verdict == Verdict::pass);
   CHECK(row(t, "v0").verdict == Verdict::fail);
-  for (const char* id : {"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "shares"})
+  for (const char* id : {"A1", "A2", "A3", "A3-ring", "A4", "A5", "A6", "A7", "A8", "A9", "shares"})
     CHECK(row(t, id).verdict == Verdict::unmeasured);
 }
 
@@ -387,5 +410,6 @@ int main() {
   residency_verdicts();
   anchor_policy_at_w64();
   sub_cent_best_recenters();
+  lookup_without_removal();
   rejected_only();
 }

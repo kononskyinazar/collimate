@@ -721,31 +721,19 @@ inline std::vector<Finding> findings(const Facts& f) {
     r.notes.push_back(std::format("{} of prices >= $1 are whole-cent", pct(w, n)));
   }
   {
-    auto hit_k = [&](u64 num, u64 den) -> unsigned {
-      for (const RingFacts& g : f.rings)
-        if (g.ring_lookups * den >= num * g.lookups) return g.k;
-      return 0;
-    };
     const Histogram& dist = f.removal_issue_distance;
     auto within_k = [&](u64 num, u64 den) -> unsigned {
+      if (dist.count() == 0) return 0;
       for (unsigned k = kRingMin; k <= kRingMax; ++k)
         if (dist.below(u64(1) << k) * den >= num * dist.count()) return k;
       return 0;
     };
-    const auto def = std::ranges::find(f.rings, kRingDefault, &RingFacts::k);
-    const bool ok = def != f.rings.end() && def->ring_lookups * 100 >= 99 * def->lookups;
-    Finding& r = row("A3", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)", seen(f.live_lookups, ok));
-    r.numbers = {{"a3.k_99", hit_k(99, 100)},
-                 {"a3.k_999", hit_k(999, 1000)},
-                 {"a3.removal_k_99", within_k(99, 100)},
-                 {"a3.removal_k_999", within_k(999, 1000)}};
-    for (const RingFacts& g : f.rings) {
-      r.numbers.push_back({std::format("a3.k{}.ring_hit_ppm", g.k), ppm(g.ring_lookups, g.lookups)});
+    const bool ok = dist.below(u64(1) << kRingDefault) * 100 >= 99 * dist.count();
+    Finding& r = row("A3", "most removals are within 2^k book adds of their add (k = 22)", seen(dist.count(), ok));
+    r.numbers = {{"a3.removal_k_99", within_k(99, 100)}, {"a3.removal_k_999", within_k(999, 1000)}};
+    for (unsigned k = kRingMin; k <= kRingMax; ++k)
       r.numbers.push_back(
-          {std::format("a3.k{}.removals_within_ppm", g.k), ppm(dist.below(u64(1) << g.k), dist.count())});
-      r.numbers.push_back({std::format("a3.k{}.evictions", g.k), g.evictions});
-      r.numbers.push_back({std::format("a3.k{}.peak_spill", g.k), g.peak_spill});
-    }
+          {std::format("a3.k{}.removals_within_ppm", k), ppm(dist.below(u64(1) << k), dist.count())});
     const Histogram& h = f.removal_span;
     r.numbers.insert(r.numbers.end(), {{"a3.removals", dist.count()},
                                        {"a3.issue_distance_p50", dist.quantile(1, 2)},
@@ -756,17 +744,36 @@ inline std::vector<Finding> findings(const Facts& f) {
                                        {"a3.span_p99", h.quantile(99, 100)},
                                        {"a3.span_p999", h.quantile(999, 1000)},
                                        {"a3.span_max", h.max()}});
-    r.notes.push_back("ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live "
-                      "occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill");
-    r.notes.push_back("verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; the removal fractions below are SPEC A3's "
-                      "wording and do not change the verdict");
-    r.notes.push_back("k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)");
+    r.notes.push_back("verdict: PASS iff a3.k22.removals_within_ppm >= 990000; UNMEASURED with no removal. A3-ring "
+                      "is the ring's own speed gate");
     r.notes.push_back("issue distance = number of orders the book added after this order's add and before its "
                       "removal (A, F, U-new; >= 0, so no absolute value is needed); removals_within = exact share of "
-                      "removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k with >= 99% / "
-                      "99.9% within (0 = none)");
+                      "removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k in 16..26 with "
+                      ">= 99% / 99.9% within (0 = none)");
     r.notes.push_back("span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric "
                       "only if refs increase day-wide (a1.non_increasing = 0), kept for reference; quantiles are bucket upper bounds");
+  }
+  {
+    auto hit_k = [&](u64 num, u64 den) -> unsigned {
+      if (f.live_lookups == 0) return 0;
+      for (const RingFacts& g : f.rings)
+        if (g.ring_lookups * den >= num * g.lookups) return g.k;
+      return 0;
+    };
+    const auto def = std::ranges::find(f.rings, kRingDefault, &RingFacts::k);
+    const bool ok = def != f.rings.end() && def->ring_lookups * 100 >= 99 * def->lookups;
+    Finding& r = row("A3-ring", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)",
+                     seen(f.live_lookups, ok));
+    r.numbers = {{"a3.k_99", hit_k(99, 100)}, {"a3.k_999", hit_k(999, 1000)}};
+    for (const RingFacts& g : f.rings) {
+      r.numbers.push_back({std::format("a3.k{}.ring_hit_ppm", g.k), ppm(g.ring_lookups, g.lookups)});
+      r.numbers.push_back({std::format("a3.k{}.evictions", g.k), g.evictions});
+      r.numbers.push_back({std::format("a3.k{}.peak_spill", g.k), g.peak_spill});
+    }
+    r.notes.push_back("ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live "
+                      "occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill");
+    r.notes.push_back("verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; UNMEASURED with no live lookup");
+    r.notes.push_back("k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)");
   }
   {
     Finding& r = row("A4", "max level total < 2^32",
