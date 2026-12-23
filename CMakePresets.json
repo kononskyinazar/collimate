@@ -21,8 +21,12 @@
     {
       "name": "fuzz",
       "inherits": "base",
-      "displayName": "libFuzzer (Homebrew LLVM on macOS)",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "COLLIMATE_FUZZ": "ON" }
+      "displayName": "libFuzzer (Homebrew LLVM on macOS; CI overrides CMAKE_CXX_COMPILER)",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "COLLIMATE_FUZZ": "ON",
+        "CMAKE_CXX_COMPILER": "/opt/homebrew/opt/llvm/bin/clang++"
+      }
     }
   ],
   "buildPresets": [
