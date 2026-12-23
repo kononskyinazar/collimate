@@ -174,10 +174,7 @@ class RingRefIndex {
   // Misses a duplicate that sits in the spill; v0 catches it (SPEC §5.3).
   bool insert(u64 ref, u32 idx, const Order* pool) noexcept {
     u32& slot = ring_[ref & mask_];
-    if (slot) [[unlikely]] {
-      const u64 old = pool[slot].ref;
-      if (old == ref || !spill_.insert(old, slot, pool)) [[unlikely]] return false;
-    }
+    if (slot && (pool[slot].ref == ref || !spill_.insert(pool[slot].ref, slot, pool))) [[unlikely]] return false;
     slot = idx;
     return true;
   }
@@ -218,10 +215,7 @@ class SortedLadder {
     const u32 key = key_of(s, px);
     const std::size_t i = scan(v, key);
     if (i && v[i - 1].key == key) [[likely]] return v[i - 1].lvl;
-    if (v.size() == v.capacity()) [[unlikely]] out_of_capacity("price ladder");
-    const u32 lvl = make();
-    v.insert(v.begin() + std::ptrdiff_t(i), {key, lvl});
-    return lvl;
+    return insert_at(v, i, key, make());
   }
   void erase(Side s, u32 px) {
     auto& v = v_[u8(s)];
@@ -243,6 +237,11 @@ class SortedLadder {
   struct Entry {
     u32 key, lvl;
   };
+  [[gnu::noinline]] static u32 insert_at(std::vector<Entry>& v, std::size_t i, u32 key, u32 lvl) {
+    if (v.size() == v.capacity()) [[unlikely]] out_of_capacity("price ladder");
+    v.insert(v.begin() + std::ptrdiff_t(i), {key, lvl});
+    return lvl;
+  }
   // One past the last entry whose key is >= key.
   static std::size_t scan(const std::vector<Entry>& v, u32 key) noexcept {
     std::size_t i = v.size();
@@ -274,7 +273,7 @@ class FastBook {
 
   [[nodiscard]] bool add(u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
     if ((loc >= ladders_.size()) | (qty == 0)) [[unlikely]] return false;
-    return place(orders_.alloc("order"), loc, ref, s, qty, find_or_create_level(loc, s, px));
+    return place(orders_.alloc("order"), loc, ref, s, qty, px);
   }
 
   [[nodiscard]] bool exec(u16 loc, u64 ref, u32 n, u64 match) noexcept {
@@ -306,8 +305,7 @@ class FastBook {
     const u32 old_lvl = orders_[i].lvl;
     const Side s = orders_[i].side;
     unlink(i);
-    if (levels_[old_lvl].price == px) return place(i, loc, new_ref, s, qty, old_lvl);
-    if (!place(i, loc, new_ref, s, qty, find_or_create_level(loc, s, px))) [[unlikely]] return false;
+    if (!place(i, loc, new_ref, s, qty, px)) [[unlikely]] return false;
     drop_if_empty(loc, s, old_lvl);
     return true;
   }
@@ -379,16 +377,13 @@ class FastBook {
     return (o.loc == loc) & (n - 1u < o.qty);
   }
 
-  u32 find_or_create_level(u16 loc, Side s, u32 px) noexcept {
-    return ladders_[loc].find_or_create(s, px, [&] {
+  // Inserts slot i at its ascending-ref position in its level (SPEC §5.2), usually the tail.
+  bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
+    const u32 lvl = ladders_[loc].find_or_create(s, px, [&] {
       const u32 l = levels_.alloc("level");
       levels_[l] = {0, 0, px, 0};
       return l;
     });
-  }
-
-  // Inserts slot i at its ascending-ref position in lvl (SPEC §5.2), usually the tail.
-  bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 lvl) noexcept {
     Level& L = levels_[lvl];
     if (L.qty + qty < qty) [[unlikely]] return false;
     u32 prev = L.tail;
