@@ -32,9 +32,8 @@ inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
   auto fresh = [&] {
     for (;;) {
       u64 ref = next += pick(1, 3);
-      if (const u64 kind = pick(0, 9); kind == 0) {
-        ref -= pick(1, 900);
-      } else if (kind == 1 && !live.empty()) {
+      if (const u64 kind = pick(0, 9); kind == 0) ref -= pick(1, 900);
+      else if (kind == 1 && !live.empty()) {
         const u64 base = live[pick(0, live.size() - 1)].ref;
         ref = base + (u64(1) << pick(6, 33));
       }

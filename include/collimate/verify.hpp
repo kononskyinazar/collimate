@@ -53,8 +53,6 @@ struct EventBook {
   bool del(u16 loc, u64 ref) { return f(Event{ref, 0, 0, 0, loc, 'D', 0}); }
   bool replace(u16 loc, u64 ref, u64 new_ref, u32 qty, u32 px) { return f(Event{ref, new_ref, qty, px, loc, 'U', 0}); }
 };
-template <class F>
-EventBook(F) -> EventBook<F>;
 
 // The digest of all updates, and the deltas and fills of the latest one.
 struct AuditSink {
@@ -94,17 +92,15 @@ class Lockstep {
     const u64 added = e.tag == 'A' ? e.ref : e.tag == 'U' ? e.aux : 0;
     const Links now = added ? v0_.links(added) : Links{};
     // Every order whose links this update can change. Dead ones read as zeros.
-    const std::array<u64, 6> refs{e.ref, e.tag == 'U' ? e.aux : 0, old.prev_ref, old.next_ref, now.prev_ref,
-                                  now.next_ref};
-    std::array<Links, 6> links{
-        e.tag == 'A' ? now : (e.tag == 'D' || e.tag == 'U') ? Links{} : v0_.links(e.ref), now};
+    const std::array<u64, 6> refs{e.ref, e.tag == 'U' ? e.aux : 0, old.prev_ref, old.next_ref, now.prev_ref, now.next_ref};
+    std::array<Links, 6> links{e.tag == 'A' ? now : (e.tag == 'D' || e.tag == 'U') ? Links{} : v0_.links(e.ref), now};
     for (std::size_t i = 2; i < refs.size(); ++i)
       if (refs[i]) links[i] = v0_.links(refs[i]);
     const Links& at = old.live ? old : now;
     const u32 px = e.tag == 'U' ? e.px : at.price;
     const LevelView lvl0 = v0_.level(e.loc, at.side, at.price);
     const LevelView lvl1 = px != at.price ? v0_.level(e.loc, at.side, px) : lvl0;
-    const std::array<Top, 2> tops{v0_.top(e.loc, Side::Bid), v0_.top(e.loc, Side::Ask)};
+    const Top bid = v0_.top(e.loc, Side::Bid), ask = v0_.top(e.loc, Side::Ask);
 
     return every_book([&](auto& b) -> const char* {
       b.sink().next_message();
@@ -113,7 +109,7 @@ class Lockstep {
       if (got.fills != want.fills) return "fill";
       if (got.deltas != want.deltas) return "delta";
       if (got.digest.value() != want.digest.value()) return "digest";
-      if (b.top(e.loc, Side::Bid) != tops[0] || b.top(e.loc, Side::Ask) != tops[1]) return "top of book";
+      if (b.top(e.loc, Side::Bid) != bid || b.top(e.loc, Side::Ask) != ask) return "top of book";
       if (b.level(e.loc, at.side, at.price) != lvl0 || (px != at.price && b.level(e.loc, at.side, px) != lvl1))
         return "level";
       for (std::size_t i = 0; i < refs.size(); ++i)

@@ -212,22 +212,22 @@ int run(const pmu::Session* s) {
   check(pmu::br_mis_pred, "random branch misses / branch", milli(rnd_mis, 1000), "0.400..0.600", rnd_mis >= 400 && rnd_mis <= 600);
   check(pmu::br_mis_pred, "all-zero branch misses / branch", milli(zer_mis, 1000), "< 0.010", zer_mis < 10);
 
-  std::array<u64, footprints.size()> refill;
-  for (std::size_t i = 0; i < footprints.size(); ++i) refill[i] = rate(rows[3 + i], pmu::l1d_refill);
-  check(pmu::l1d_refill, "chase 16 KiB L1D refills / step", milli(refill.front(), 1000), "< 0.050", refill.front() < 50);
-  check(pmu::l1d_refill, "chase 64 MiB L1D refills / step", milli(refill.back(), 1000), ">= 0.800", refill.back() >= 800);
+  for (const auto [ev, label] : std::array{std::pair{pmu::l1d_refill, "L1D refills"},
+                                           std::pair{pmu::l1d_lmiss_rd, "L1D load misses"}}) {
+    const u64 lo = rate(rows[3], ev), hi = rate(rows.back(), ev);
+    check(ev, std::format("chase 16 KiB {} / step", label), milli(lo, 1000), "< 0.050", lo < 50);
+    check(ev, std::format("chase 64 MiB {} / step", label), milli(hi, 1000), ">= 0.800", hi >= 800);
+  }
   bool monotone = true;
-  for (std::size_t i = 1; i < refill.size(); ++i) monotone = monotone && refill[i] + 50 >= refill[i - 1];
+  for (std::size_t i = 1; i < footprints.size(); ++i)
+    monotone = monotone && rate(rows[3 + i], pmu::l1d_refill) + 50 >= rate(rows[2 + i], pmu::l1d_refill);
   check(pmu::l1d_refill, "L1D refills grow with footprint", monotone ? "yes" : "no", "non-decreasing (0.050 slack)", monotone);
-  const u64 lmiss_lo = rate(rows[3], pmu::l1d_lmiss_rd), lmiss_hi = rate(rows.back(), pmu::l1d_lmiss_rd);
-  check(pmu::l1d_lmiss_rd, "chase 16 KiB L1D load misses / step", milli(lmiss_lo, 1000), "< 0.050", lmiss_lo < 50);
-  check(pmu::l1d_lmiss_rd, "chase 64 MiB L1D load misses / step", milli(lmiss_hi, 1000), ">= 0.800", lmiss_hi >= 800);
 
   if (auto r = s->armed(); !r) throw r.error();
 
-  const char* verdict = !fixed_ok ? "FAIL (cycles, instructions)" : !configurable_ok ? "PARTIAL (configurable events failed)" : "PASS";
-  std::printf("\nkperf gate: %s\n", verdict);
-  return !fixed_ok ? 1 : !configurable_ok ? 3 : 0;
+  const int rc = !fixed_ok ? 1 : !configurable_ok ? 3 : 0;
+  std::printf("\nkperf gate: %s\n", rc == 0 ? "PASS" : rc == 1 ? "FAIL (cycles, instructions)" : "PARTIAL (configurable events failed)");
+  return rc;
 }
 
 }  // namespace
