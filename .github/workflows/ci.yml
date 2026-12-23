@@ -8,6 +8,8 @@ permissions:
   contents: read
 
 env:
+  # Every Clang job builds against libc++ 18: Clang 18 reports __cpp_concepts=201907L,
+  # so libstdc++ hides std::expected and the configure probe fails.
   CLANG: clang++-18
 
 jobs:
@@ -35,8 +37,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-18 libclang-rt-18-dev
-      - run: cmake --preset fuzz -DCMAKE_CXX_COMPILER="$CLANG"
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-18 libc++-18-dev libc++abi-18-dev libclang-rt-18-dev
+      - run: >
+          cmake --preset fuzz -DCMAKE_CXX_COMPILER="$CLANG"
+          -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++
       - run: cmake --build --preset fuzz --target fuzz_scan
       - run: python3 scripts/fuzz_seeds.py build/fuzz/seeds
       - run: |
