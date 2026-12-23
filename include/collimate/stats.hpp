@@ -243,9 +243,9 @@ struct Residency {
   Usage pretouch;
   Usage replay;
   u64 pretouch_ms = 0, replay_ms = 0, frames = 0;
-  u64 rejected = 0;          // book messages v0 rejected during the replay
-  bool complete = false;     // the scan reached the end without a decode error
-  bool counters_ok = true;   // every getrusage / proc_pid_rusage read succeeded
+  u64 rejected = 0;         // book messages v0 rejected during the replay
+  bool complete = false;    // the scan reached the end without a decode error
+  bool counters_ok = true;  // every getrusage / proc_pid_rusage read succeeded
   u64 chunk_frames = 0, chunks = 0, clean_chunks = 0;
   Window largest_clean;
   u64 peak_rss_bytes = 0, resident_bytes_after = 0, memsize_bytes = 0;
