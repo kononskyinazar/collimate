@@ -4,6 +4,8 @@ project(collimate LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# No modules (SPEC §3); otherwise CMake requires clang-scan-deps for C++20+ Clang builds.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(COLLIMATE_SANITIZE "Build with ASan + UBSan" OFF)

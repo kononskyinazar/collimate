@@ -39,16 +39,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Ubuntu's libFuzzer runtime is built against libstdc++, and Clang 18 is
       # too old for libstdc++'s std::expected (__cpp_concepts < 202002L).
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-19 libclang-rt-19-dev libstdc++-14-dev
-      - name: Show the libstdc++ that clang++-19 selected
-        run: |
-          clang++-19 -v -std=c++23 -fsyntax-only -x c++ /dev/null 2>&1 | grep -iE "selected gcc|c\+\+/[0-9]"
-          printf '#include <version>\n__cpp_concepts __cpp_lib_expected\n' | clang++-19 -std=c++23 -E -P -x c++ - | tail -1
-      - run: |
-          cmake --preset fuzz -DCMAKE_CXX_COMPILER=clang++-19 || {
-            grep -B2 -A40 'HAVE__cpp_lib' build/fuzz/CMakeFiles/CMakeConfigureLog.yaml | tail -80
-            exit 1
-          }
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-19 libclang-rt-19-dev
+      - run: cmake --preset fuzz -DCMAKE_CXX_COMPILER=clang++-19
       - run: cmake --build --preset fuzz --target fuzz_scan
       - run: python3 scripts/fuzz_seeds.py build/fuzz/seeds
       - run: |
