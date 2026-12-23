@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -14,30 +13,26 @@ namespace {
 
 struct Sum {
   u64 h = 0;
-  void add(u64 v) { h = (h ^ v) * 0x100000001b3ULL; }
-  void add(Side s) { add(u64(s)); }
-  void add(bool b) { add(u64(b)); }
-  void add(char c) { add(u64(u8(c))); }
-  void add(std::string_view s) {
-    for (char c : s) add(c);
+  template <class T>
+  void add(T v) {
+    if constexpr (std::same_as<T, std::string_view>) {
+      for (char c : v) add(c);
+    } else if constexpr (std::same_as<T, char>) {
+      add(u64(u8(v)));
+    } else {
+      h = (h ^ u64(v)) * 0x100000001b3ULL;
+    }
   }
   template <class... T>
-  void all(T... v) {
-    (add(v), ...);
-  }
+  void all(T... v) { (add(v), ...); }
 };
 
-template <class M>
-void header(Sum& s, const M& m) {
-  s.all(u64(M::tag), u64(m.locate()), u64(m.tracking()), m.timestamp());
-}
-
-// Every accessor of every view, so a read outside the frame trips ASan.
+// Touch every accessor on every view so out-of-frame reads trip ASan.
 void touch(Sum& s, const SystemEvent& m) { s.all(m.event_code()); }
 void touch(Sum& s, const StockDirectory& m) {
-  s.all(m.stock(), m.market_category(), m.financial_status(), u64(m.round_lot_size()), m.round_lots_only(),
+  s.all(m.stock(), m.market_category(), m.financial_status(), m.round_lot_size(), m.round_lots_only(),
         m.issue_classification(), m.issue_subtype(), m.authenticity(), m.short_sale_threshold(), m.ipo_flag(),
-        m.luld_tier(), m.etp_flag(), u64(m.etp_leverage_factor()), m.inverse_indicator());
+        m.luld_tier(), m.etp_flag(), m.etp_leverage_factor(), m.inverse_indicator());
 }
 void touch(Sum& s, const TradingAction& m) { s.all(m.stock(), m.trading_state(), m.reserved(), m.reason()); }
 void touch(Sum& s, const RegSho& m) { s.all(m.stock(), m.action()); }
@@ -47,55 +42,47 @@ void touch(Sum& s, const ParticipantPosition& m) {
 void touch(Sum& s, const MwcbDecline& m) { s.all(m.level1(), m.level2(), m.level3()); }
 void touch(Sum& s, const MwcbStatus& m) { s.all(m.breached_level()); }
 void touch(Sum& s, const IpoQuotingPeriod& m) {
-  s.all(m.stock(), u64(m.release_time()), m.release_qualifier(), u64(m.price()));
+  s.all(m.stock(), m.release_time(), m.release_qualifier(), m.price());
 }
 void touch(Sum& s, const LuldCollar& m) {
-  s.all(m.stock(), u64(m.reference_price()), u64(m.upper_price()), u64(m.lower_price()), u64(m.extension()));
+  s.all(m.stock(), m.reference_price(), m.upper_price(), m.lower_price(), m.extension());
 }
 void touch(Sum& s, const OperationalHalt& m) { s.all(m.stock(), m.market_code(), m.halt_action()); }
-void touch(Sum& s, const AddOrder& m) { s.all(m.ref(), m.side(), u64(m.shares()), m.stock(), u64(m.price())); }
+void touch(Sum& s, const AddOrder& m) { s.all(m.ref(), m.side(), m.shares(), m.stock(), m.price()); }
 void touch(Sum& s, const AddOrderMpid& m) {
-  s.all(m.ref(), m.side(), u64(m.shares()), m.stock(), u64(m.price()), m.attribution());
+  s.all(m.ref(), m.side(), m.shares(), m.stock(), m.price(), m.attribution());
 }
-void touch(Sum& s, const OrderExecuted& m) { s.all(m.ref(), u64(m.shares()), m.match()); }
+void touch(Sum& s, const OrderExecuted& m) { s.all(m.ref(), m.shares(), m.match()); }
 void touch(Sum& s, const OrderExecutedPrice& m) {
-  s.all(m.ref(), u64(m.shares()), m.match(), m.printable(), u64(m.price()));
+  s.all(m.ref(), m.shares(), m.match(), m.printable(), m.price());
 }
-void touch(Sum& s, const OrderCancel& m) { s.all(m.ref(), u64(m.shares())); }
+void touch(Sum& s, const OrderCancel& m) { s.all(m.ref(), m.shares()); }
 void touch(Sum& s, const OrderDelete& m) { s.all(m.ref()); }
-void touch(Sum& s, const OrderReplace& m) { s.all(m.ref(), m.new_ref(), u64(m.shares()), u64(m.price())); }
-void touch(Sum& s, const Trade& m) {
-  s.all(m.ref(), m.side(), u64(m.shares()), m.stock(), u64(m.price()), m.match());
-}
-void touch(Sum& s, const CrossTrade& m) { s.all(m.shares(), m.stock(), u64(m.price()), m.match(), m.cross_type()); }
+void touch(Sum& s, const OrderReplace& m) { s.all(m.ref(), m.new_ref(), m.shares(), m.price()); }
+void touch(Sum& s, const Trade& m) { s.all(m.ref(), m.side(), m.shares(), m.stock(), m.price(), m.match()); }
+void touch(Sum& s, const CrossTrade& m) { s.all(m.shares(), m.stock(), m.price(), m.match(), m.cross_type()); }
 void touch(Sum& s, const BrokenTrade& m) { s.all(m.match()); }
 void touch(Sum& s, const Noii& m) {
-  s.all(m.paired_shares(), m.imbalance_shares(), m.imbalance_direction(), m.stock(), u64(m.far_price()),
-        u64(m.near_price()), u64(m.reference_price()), m.cross_type(), m.price_variation());
+  s.all(m.paired_shares(), m.imbalance_shares(), m.imbalance_direction(), m.stock(), m.far_price(), m.near_price(),
+        m.reference_price(), m.cross_type(), m.price_variation());
 }
 void touch(Sum& s, const RetailInterest& m) { s.all(m.stock(), m.interest_flag()); }
 void touch(Sum& s, const DirectListing& m) {
-  s.all(m.stock(), m.open_eligibility(), u64(m.min_price()), u64(m.max_price()), u64(m.near_price()), m.near_time(),
-        u64(m.lower_collar()), u64(m.upper_collar()));
+  s.all(m.stock(), m.open_eligibility(), m.min_price(), m.max_price(), m.near_price(), m.near_time(), m.lower_collar(),
+        m.upper_collar());
 }
 
-struct Outcome {
-  Result result;
-  u64 sum;
-};
-
-Outcome run(Bytes b) {
+auto run(Bytes b) {
   Sum s;
-  Result r = scan(b, [&](const auto& m) {
-    header(s, m);
+  Result r = scan(b, [&]<class M>(const M& m) {
+    s.all(M::tag, m.locate(), m.tracking(), m.timestamp());
     touch(s, m);
     return true;
   });
-  return {r, s.h};
+  return std::pair{r, s.h};
 }
 
-// Byte-at-a-time restatement of the framing rules, sharing only the registry
-// table with scan(), so a wrong branch order in the switch shows as a diff.
+// Byte-at-a-time restatement of the framing rules, sharing only specs with scan().
 Result reference(const u8* d, std::size_t size) {
   u64 frame = 0;
   for (std::size_t off = 0; off < size; ++frame) {
@@ -127,16 +114,16 @@ volatile u64 g_sink;
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
-  const Outcome exact = run(Bytes(reinterpret_cast<const std::byte*>(data), size));
+  const auto [res, sum] = run(Bytes(reinterpret_cast<const std::byte*>(data), size));
 
-  // The same bytes at a shifted, unaligned start must decode identically.
+  // Unaligned start must decode identically.
   std::vector<std::byte> copy(size + 8);
   const std::size_t shift = 1 + size % 7;
   if (size) std::memcpy(copy.data() + shift, data, size);
-  const Outcome shifted = run(Bytes(copy.data() + shift, size));
-  if (exact.result != shifted.result || exact.sum != shifted.sum) __builtin_trap();
+  const auto [sres, ssum] = run(Bytes(copy.data() + shift, size));
+  if (res != sres || sum != ssum) __builtin_trap();
 
-  if (exact.result != reference(data, size)) __builtin_trap();
-  g_sink = exact.sum;
+  if (res != reference(data, size)) __builtin_trap();
+  g_sink = sum;
   return 0;
 }

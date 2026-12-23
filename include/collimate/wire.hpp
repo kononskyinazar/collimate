@@ -1,7 +1,7 @@
 #pragma once
-// NASDAQ TotalView-ITCH 5.0 decoder (spec rev. Apr 28 2023). A stream is a
-// concatenation of frames: BE16 length (counts the type byte, not itself),
-// then that many message bytes. Offsets below start at the type byte.
+// NASDAQ TotalView-ITCH 5.0 decoder (rev. Apr 28 2023).
+// Each frame is a BE16 payload length (including the tag byte) followed by
+// payload bytes. Field offsets below start at the tag byte.
 #include <collimate/types.hpp>
 
 #include <array>
@@ -13,7 +13,6 @@
 #include <optional>
 #include <span>
 #include <string_view>
-#include <type_traits>
 
 namespace collimate::wire {
 
@@ -34,8 +33,8 @@ class Header {
  public:
   u16 locate() const noexcept { return detail::load_be<u16>(p_ + 1); }
   u16 tracking() const noexcept { return detail::load_be<u16>(p_ + 3); }
-  // Loads bytes 3..10 and masks off tracking, so the read never leaves the
-  // 11-byte header even on the 12-byte S and W messages.
+  // Loads bytes 3..10 and masks off tracking so reads stay inside the 11-byte
+  // header even on 12-byte S and W frames.
   u64 timestamp() const noexcept { return detail::load_be<u64>(p_ + 3) & 0xffff'ffff'ffffULL; }
 
  protected:
@@ -43,13 +42,14 @@ class Header {
   const std::byte* p_;
 };
 
-// Views exist only for bytes scan() has framed and validated, so only scan
-// can construct one.
+// Views exist only for bytes scan() has framed and validated.
 template <char Tag, u16 Len>
 class Message : public Header {
  public:
   static constexpr char tag = Tag;
   static constexpr u16 length = Len;
+  static constexpr unsigned side_at = 0;
+  static constexpr unsigned printable_at = 0;
 
  protected:
   template <class T, unsigned I>
@@ -73,12 +73,11 @@ class Message : public Header {
   friend struct detail::Access;
 };
 
-// Typed bytes: scan() rejects any other value at `side_at` / `printable_at`.
-#define COLLIMATE_WIRE_SIDE(I)                  \
-  static constexpr unsigned side_at = I;        \
+#define COLLIMATE_WIRE_SIDE(I)                \
+  static constexpr unsigned side_at = I;      \
   Side side() const noexcept { return alpha<I>() == 'S' ? Side::Ask : Side::Bid; }
-#define COLLIMATE_WIRE_PRINTABLE(I)             \
-  static constexpr unsigned printable_at = I;   \
+#define COLLIMATE_WIRE_PRINTABLE(I)           \
+  static constexpr unsigned printable_at = I; \
   bool printable() const noexcept { return alpha<I>() == 'Y'; }
 
 struct SystemEvent : Message<'S', 12> {
@@ -122,7 +121,7 @@ struct ParticipantPosition : Message<'L', 26> {
   char market_maker_mode() const noexcept { return alpha<24>(); }
   char participant_state() const noexcept { return alpha<25>(); }
 };
-struct MwcbDecline : Message<'V', 35> {  // Price(8) levels
+struct MwcbDecline : Message<'V', 35> {
   using Message::Message;
   u64 level1() const noexcept { return num<u64, 11>(); }
   u64 level2() const noexcept { return num<u64, 19>(); }
@@ -135,7 +134,7 @@ struct MwcbStatus : Message<'W', 12> {
 struct IpoQuotingPeriod : Message<'K', 28> {
   using Message::Message;
   std::string_view stock() const noexcept { return text<11, 8>(); }
-  u32 release_time() const noexcept { return num<u32, 19>(); }  // seconds past midnight
+  u32 release_time() const noexcept { return num<u32, 19>(); }
   char release_qualifier() const noexcept { return alpha<23>(); }
   u32 price() const noexcept { return num<u32, 24>(); }
 };
@@ -253,11 +252,11 @@ struct DirectListing : Message<'O', 48> {
 #undef COLLIMATE_WIRE_PRINTABLE
 #undef COLLIMATE_WIRE_SIDE
 
-#define COLLIMATE_WIRE_MESSAGES(X)                                                         \
-  X(SystemEvent) X(StockDirectory) X(TradingAction) X(RegSho) X(ParticipantPosition)       \
-  X(MwcbDecline) X(MwcbStatus) X(IpoQuotingPeriod) X(LuldCollar) X(OperationalHalt)        \
-  X(AddOrder) X(AddOrderMpid) X(OrderExecuted) X(OrderExecutedPrice) X(OrderCancel)        \
-  X(OrderDelete) X(OrderReplace) X(Trade) X(CrossTrade) X(BrokenTrade) X(Noii)             \
+#define COLLIMATE_WIRE_MESSAGES(X)                                                       \
+  X(SystemEvent) X(StockDirectory) X(TradingAction) X(RegSho) X(ParticipantPosition)     \
+  X(MwcbDecline) X(MwcbStatus) X(IpoQuotingPeriod) X(LuldCollar) X(OperationalHalt)      \
+  X(AddOrder) X(AddOrderMpid) X(OrderExecuted) X(OrderExecutedPrice) X(OrderCancel)      \
+  X(OrderDelete) X(OrderReplace) X(Trade) X(CrossTrade) X(BrokenTrade) X(Noii)           \
   X(RetailInterest) X(DirectListing)
 
 struct Spec {
@@ -271,37 +270,30 @@ inline constexpr std::array specs = {
 #undef COLLIMATE_WIRE_SPEC
 };
 
-// A consumer is any callable taking each of the 23 views as `const M&` and
-// returning bool (a generic lambda or an overload set); false stops the scan
-// with Fault::rejected. book_consumer() builds one from a Book.
-template <class C, class M>
-concept Handles = std::invocable<C&, const M&> && std::same_as<std::invoke_result_t<C&, const M&>, bool>;
 template <class C>
-concept Consumer =
-#define COLLIMATE_WIRE_HANDLES(M) Handles<C, M>&&
-    COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_HANDLES) true;
-#undef COLLIMATE_WIRE_HANDLES
+concept Consumer = requires(C& c) {
+#define COLLIMATE_WIRE_CHECK(M) { c(*static_cast<const M*>(nullptr)) } -> std::same_as<bool>;
+  COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CHECK)
+#undef COLLIMATE_WIRE_CHECK
+};
 
 enum class Fault : u8 { truncated, zero_length, unknown_tag, bad_length, bad_side, bad_printable, rejected };
 
 struct Error {
   Fault fault;
-  u64 frame;                  // zero-based ordinal of the offending frame
-  u64 offset;                 // byte offset of its length prefix
-  std::optional<u16> length;  // declared length, if both prefix bytes exist
-  std::optional<u8> tag;      // type byte, if the frame has one
-  friend bool operator==(const Error&, const Error&) = default;
+  u64 frame;
+  u64 offset;
+  std::optional<u16> length;
+  std::optional<u8> tag;
+  bool operator==(const Error&) const = default;
 };
 
-// Frames consumed on success.
 using Result = std::expected<u64, Error>;
 
 namespace detail {
 struct Access {
   template <class M>
-  static M make(const std::byte* p) noexcept {
-    return M(p);
-  }
+  static M make(const std::byte* p) noexcept { return M(p); }
 };
 
 [[gnu::cold, gnu::noinline]] inline Error describe(Bytes b, std::size_t off, u64 frame, Fault f) noexcept {
@@ -311,55 +303,45 @@ struct Access {
   if (left >= 3 && e.length > 0) e.tag = std::to_integer<u8>(b[off + 2]);
   return e;
 }
-
-template <class M>
-std::optional<Fault> typed_byte_fault(const std::byte* p) noexcept {
-  if constexpr (requires { M::side_at; }) {
-    const auto c = static_cast<char>(p[M::side_at]);
-    if (c != 'B' && c != 'S') return Fault::bad_side;
-  }
-  if constexpr (requires { M::printable_at; }) {
-    const auto c = static_cast<char>(p[M::printable_at]);
-    if (c != 'Y' && c != 'N') return Fault::bad_printable;
-  }
-  return std::nullopt;
-}
 }  // namespace detail
 
-template <class C>
-  requires Consumer<C>
+template <Consumer C>
 Result scan(Bytes bytes, C&& consume) {
-  const std::byte* const base = bytes.data();
-  const std::size_t size = bytes.size();
-  std::size_t off = 0;
+  const std::byte* cur = bytes.data();
+  const std::byte* const end = cur + bytes.size();
   u64 frame = 0;
-  auto fail = [&](Fault why) { return Result(std::unexpect, detail::describe(bytes, off, frame, why)); };
-  while (off != size) {
-    const std::size_t left = size - off;
+  auto fail = [&](Fault why) {
+    return Result(std::unexpect, detail::describe(bytes, static_cast<std::size_t>(cur - bytes.data()), frame, why));
+  };
+  while (cur != end) {
+    const std::size_t left = static_cast<std::size_t>(end - cur);
     if (left < 2) [[unlikely]] return fail(Fault::truncated);
-    const std::size_t n = detail::load_be<u16>(base + off);
-    if (n == 0) [[unlikely]] return fail(Fault::zero_length);
-    if (n > left - 2) [[unlikely]] return fail(Fault::truncated);
-    const std::byte* const p = base + off + 2;
+    const std::size_t n = detail::load_be<u16>(cur);
+    if (n - 1 >= left - 2) [[unlikely]] return fail(n == 0 ? Fault::zero_length : Fault::truncated);
+    const std::byte* const p = cur + 2;
     switch (static_cast<char>(*p)) {
-#define COLLIMATE_WIRE_CASE(M)                                                        \
-  case M::tag:                                                                        \
-    if (n != M::length) [[unlikely]] return fail(Fault::bad_length);                  \
-    if (const auto bad = detail::typed_byte_fault<M>(p)) [[unlikely]] return fail(*bad); \
-    if (!consume(detail::Access::make<M>(p))) [[unlikely]] return fail(Fault::rejected); \
+#define COLLIMATE_WIRE_CASE(M)                                                                    \
+  case M::tag:                                                                                    \
+    if (n != M::length) [[unlikely]] return fail(Fault::bad_length);                              \
+    if constexpr (M::side_at != 0)                                                                \
+      if (p[M::side_at] != std::byte{'B'} && p[M::side_at] != std::byte{'S'}) [[unlikely]]        \
+        return fail(Fault::bad_side);                                                             \
+    if constexpr (M::printable_at != 0)                                                           \
+      if (p[M::printable_at] != std::byte{'Y'} && p[M::printable_at] != std::byte{'N'}) [[unlikely]] \
+        return fail(Fault::bad_printable);                                                        \
+    if (!consume(detail::Access::make<M>(p))) [[unlikely]] return fail(Fault::rejected);          \
+    cur += 2 + M::length;                                                                         \
     break;
       COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CASE)
 #undef COLLIMATE_WIRE_CASE
       default:
         return fail(Fault::unknown_tag);
     }
-    off += 2 + n;
     ++frame;
   }
   return frame;
 }
 
-// The handler contract every book rung implements; false = semantic failure.
 template <class B>
 concept Book = requires(B& b, u16 loc, u64 ref, Side s, u32 n, u32 px, u64 match, bool printable) {
   { b.add(loc, ref, s, n, px) } -> std::same_as<bool>;
@@ -370,49 +352,32 @@ concept Book = requires(B& b, u16 loc, u64 ref, Side s, u32 n, u32 px, u64 match
   { b.replace(loc, ref, ref, n, px) } -> std::same_as<bool>;
 };
 
-template <Book B>
-bool project(B& b, const AddOrder& m) {
-  return b.add(m.locate(), m.ref(), m.side(), m.shares(), m.price());
-}
-template <Book B>
-bool project(B& b, const AddOrderMpid& m) {
-  return b.add(m.locate(), m.ref(), m.side(), m.shares(), m.price());
-}
-template <Book B>
-bool project(B& b, const OrderExecuted& m) {
-  return b.exec(m.locate(), m.ref(), m.shares(), m.match());
-}
-template <Book B>
-bool project(B& b, const OrderExecutedPrice& m) {
-  return b.exec_px(m.locate(), m.ref(), m.shares(), m.match(), m.price(), m.printable());
-}
-template <Book B>
-bool project(B& b, const OrderCancel& m) {
-  return b.cancel(m.locate(), m.ref(), m.shares());
-}
-template <Book B>
-bool project(B& b, const OrderDelete& m) {
-  return b.del(m.locate(), m.ref());
-}
-template <Book B>
-bool project(B& b, const OrderReplace& m) {
-  return b.replace(m.locate(), m.ref(), m.new_ref(), m.shares(), m.price());
-}
-
 template <class M>
 concept BookMessage = std::same_as<M, AddOrder> || std::same_as<M, AddOrderMpid> || std::same_as<M, OrderExecuted> ||
                       std::same_as<M, OrderExecutedPrice> || std::same_as<M, OrderCancel> ||
                       std::same_as<M, OrderDelete> || std::same_as<M, OrderReplace>;
 
-// A, F, E, C, X, D, U drive the book's handlers; every other message goes to
-// `audit` (a callable taking the remaining views and returning bool).
+template <Book B, BookMessage M>
+bool project(B& b, const M& m) {
+  if constexpr (std::same_as<M, AddOrder> || std::same_as<M, AddOrderMpid>)
+    return b.add(m.locate(), m.ref(), m.side(), m.shares(), m.price());
+  else if constexpr (std::same_as<M, OrderExecuted>)
+    return b.exec(m.locate(), m.ref(), m.shares(), m.match());
+  else if constexpr (std::same_as<M, OrderExecutedPrice>)
+    return b.exec_px(m.locate(), m.ref(), m.shares(), m.match(), m.price(), m.printable());
+  else if constexpr (std::same_as<M, OrderCancel>)
+    return b.cancel(m.locate(), m.ref(), m.shares());
+  else if constexpr (std::same_as<M, OrderDelete>)
+    return b.del(m.locate(), m.ref());
+  else
+    return b.replace(m.locate(), m.ref(), m.new_ref(), m.shares(), m.price());
+}
+
 template <Book B, class Audit>
 auto book_consumer(B& book, Audit& audit) {
   return [&book, &audit]<class M>(const M& m) -> bool {
-    if constexpr (BookMessage<M>)
-      return project(book, m);
-    else
-      return audit(m);
+    if constexpr (BookMessage<M>) return project(book, m);
+    else return audit(m);
   };
 }
 

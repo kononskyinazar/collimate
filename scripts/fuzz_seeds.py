@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Write the fuzz_scan seed corpus into the directory given as argv[1].
-
-Covers every message length, truncation points, +/-1 lengths, unknown tags,
-bad side/printable bytes, and multi-frame streams. Layouts are restated from
-the ITCH 5.0 spec (rev. Apr 28 2023), independently of wire.hpp.
-"""
+"""Write the fuzz_scan seed corpus to argv[1]."""
 import pathlib
 import sys
 
-# tag: (length, side offset, printable offset)
+# tag: (length, side_offset, printable_offset) from ITCH 5.0 rev. Apr 28 2023.
 SPECS = {
     "S": (12, None, None), "R": (39, None, None), "H": (25, None, None),
     "Y": (20, None, None), "L": (26, None, None), "V": (35, None, None),
@@ -40,8 +35,7 @@ def seeds():
     for t in (0x00, ord("a"), ord("Z"), ord("T"), 0xFF):
         yield f"unknown-{t:02x}", b"\x00\x05" + bytes([t]) + b"\x00" * 4
     for tag, (length, side_at, printable_at) in SPECS.items():
-        name = f"{ord(tag):02x}"
-        good = frame(tag)
+        name, good = f"{ord(tag):02x}", frame(tag)
         yield f"{name}-valid", good
         yield f"{name}-valid-x2", good + good
         yield f"{name}-plus1", frame(tag, length + 1)
@@ -60,15 +54,10 @@ def seeds():
     yield "all-types-then-zero", stream + b"\x00\x00"
 
 
-def main():
-    out = pathlib.Path(sys.argv[1])
-    out.mkdir(parents=True, exist_ok=True)
-    count = 0
-    for name, data in seeds():
-        (out / name).write_bytes(data)
-        count += 1
-    print(f"wrote {count} seeds to {out}")
-
-
-if __name__ == "__main__":
-    main()
+out = pathlib.Path(sys.argv[1])
+out.mkdir(parents=True, exist_ok=True)
+count = 0
+for name, data in seeds():
+    (out / name).write_bytes(data)
+    count += 1
+print(f"wrote {count} seeds to {out}")
