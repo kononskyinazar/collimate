@@ -39,6 +39,7 @@ foreach(src IN LISTS COLLIMATE_APPS)
   add_executable(${name} ${src})
   target_link_libraries(${name} PRIVATE collimate)
 endforeach()
+add_test(NAME stats_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/stats_cli.sh $<TARGET_FILE:stats>)
 
 if(COLLIMATE_FUZZ)
   file(GLOB COLLIMATE_FUZZERS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/fuzz/*.cpp)

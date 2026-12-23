@@ -245,6 +245,34 @@ void histogram_bounds() {
   CHECK_EQ(ask.overflow(128), u64(1));
 }
 
+// A9 passes only a replay that ran: counters read, the whole input decoded,
+// no book message rejected, at least one frame.
+void residency_verdicts() {
+  auto a9 = [](Residency r) {
+    Facts f;
+    f.residency = r;
+    return row(findings(f), "A9").verdict;
+  };
+  const Residency clean{.frames = 10, .complete = true};
+  CHECK(a9(clean) == Verdict::pass);
+  Residency zero_length = clean;  // a two-byte zero-length frame: nothing replayed
+  zero_length.frames = 0;
+  zero_length.complete = false;
+  CHECK(a9(zero_length) == Verdict::fail);
+  Residency rejected = clean;
+  rejected.rejected = 1;
+  CHECK(a9(rejected) == Verdict::fail);
+  Residency empty = clean;
+  empty.frames = 0;
+  CHECK(a9(empty) == Verdict::unmeasured);
+  Residency unread = clean;
+  unread.counters_ok = false;
+  CHECK(a9(unread) == Verdict::unmeasured);
+  Residency faulted = clean;
+  faulted.replay.pageins = 1;
+  CHECK(a9(faulted) == Verdict::fail);
+}
+
 }  // namespace
 
 int main() {
@@ -252,4 +280,5 @@ int main() {
   older_ref_keeps_priority();
   broken_day();
   histogram_bounds();
+  residency_verdicts();
 }

@@ -220,6 +220,9 @@ struct Residency {
   Usage pretouch;
   Usage replay;
   u64 pretouch_ms = 0, replay_ms = 0, frames = 0;
+  u64 rejected = 0;          // book messages v0 rejected during the replay
+  bool complete = false;     // the scan reached the end without a decode error
+  bool counters_ok = true;   // every getrusage / proc_pid_rusage read succeeded
   u64 chunk_frames = 0, chunks = 0, clean_chunks = 0;
   Window largest_clean;
   u64 peak_rss_bytes = 0, resident_bytes_after = 0, memsize_bytes = 0;
@@ -756,8 +759,11 @@ inline std::vector<Finding> findings(const Facts& f) {
     const std::string scope = res->mapped_bytes == res->file_bytes
                                   ? std::string("the full day stays")
                                   : std::format("the first {} bytes stay", res->mapped_bytes);
-    Finding& r = row("A9", std::format("{} resident during scan + v0 replay (PROVISIONAL until W4)", scope),
-                     pass_if(d.clean()));
+    const Verdict v = !res->counters_ok                     ? Verdict::unmeasured
+                      : !res->complete || res->rejected != 0 ? Verdict::fail
+                      : res->frames == 0                      ? Verdict::unmeasured
+                                                              : pass_if(d.clean());
+    Finding& r = row("A9", std::format("{} resident during scan + v0 replay (PROVISIONAL until W4)", scope), v);
     r.numbers = {{"a9.file_bytes", res->file_bytes},
                  {"a9.mapped_bytes", res->mapped_bytes},
                  {"a9.memsize_bytes", res->memsize_bytes},
@@ -770,6 +776,9 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a9.pretouch_ms", res->pretouch_ms},
                  {"a9.replay_ms", res->replay_ms},
                  {"a9.replay_frames", res->frames},
+                 {"a9.replay_complete", res->complete},
+                 {"a9.replay_rejected", res->rejected},
+                 {"a9.counters_ok", res->counters_ok},
                  {"a9.chunk_frames", res->chunk_frames},
                  {"a9.chunks", res->chunks},
                  {"a9.clean_chunks", res->clean_chunks},
@@ -779,6 +788,9 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a9.largest_clean_bytes", res->largest_clean.bytes},
                  {"a9.peak_rss_bytes", res->peak_rss_bytes},
                  {"a9.resident_bytes_after", res->resident_bytes_after}};
+    r.notes.push_back("PASS needs every counter read to succeed, a nonempty replay that decodes to the end with no "
+                      "rejected book message, and all three replay deltas 0; a failed read or an empty replay is "
+                      "UNMEASURED, an incomplete or rejected replay FAIL");
     r.notes.push_back("deltas across the replay only, after a read of one byte per page of the measured bytes");
     r.notes.push_back("largest clean window = longest run of consecutive chunks with all three deltas 0");
     r.notes.push_back("provisional: v0's std containers stand in for the real arenas; re-run in W4");

@@ -69,11 +69,11 @@ u64 ms_since(std::chrono::steady_clock::time_point t0) {
 }
 
 #if defined(__APPLE__)
-st::Usage sample() {
+st::Usage sample(bool& ok) {
   rusage ru{};
-  ::getrusage(RUSAGE_SELF, &ru);
   rusage_info_v4 ri{};
-  ::proc_pid_rusage(::getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri));
+  ok = ::getrusage(RUSAGE_SELF, &ru) == 0 &&
+       ::proc_pid_rusage(::getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri)) == 0 && ok;
   return {static_cast<u64>(ru.ru_majflt), ri.ri_pageins, ri.ri_diskio_bytesread};
 }
 
@@ -126,13 +126,13 @@ st::Residency measure_residency(wire::Bytes b, u64 file_bytes) {
   r.chunk_frames = kChunk;
 
   ::madvise(const_cast<std::byte*>(b.data()), b.size(), MADV_WILLNEED);
-  const st::Usage u0 = sample();
+  const st::Usage u0 = sample(r.counters_ok);
   auto t0 = std::chrono::steady_clock::now();
   u64 touch = 0;
   for (std::size_t off = 0; off < b.size(); off += r.page_bytes) touch += std::to_integer<u64>(b[off]);
   touched_sum = touch;
   r.pretouch_ms = ms_since(t0);
-  const st::Usage u1 = sample();
+  const st::Usage u1 = sample(r.counters_ok);
   r.pretouch = u1 - u0;
 
   std::vector<st::Usage> marks;
@@ -142,14 +142,15 @@ st::Residency measure_residency(wire::Bytes b, u64 file_bytes) {
     const auto book = std::make_unique<V0Book<>>(st::kLocates);
     u64 n = 0;
     auto consume = [&]<class M>(const M& m) -> bool {
-      if constexpr (wire::BookMessage<M>) static_cast<void>(wire::project(*book, m));
-      if (++n % kChunk == 0) marks.push_back(sample());
+      if constexpr (wire::BookMessage<M>) r.rejected += !wire::project(*book, m);
+      if (++n % kChunk == 0) marks.push_back(sample(r.counters_ok));
       return true;
     };
     t0 = std::chrono::steady_clock::now();
     const wire::Result res = wire::scan(b, consume);
     r.replay_ms = ms_since(t0);
-    if (n % kChunk != 0) marks.push_back(sample());
+    if (n % kChunk != 0) marks.push_back(sample(r.counters_ok));
+    r.complete = res.has_value();
     r.frames = res.value_or(n);
   }
   r.replay = marks.back() - u1;
@@ -256,7 +257,7 @@ int main(int argc, char** argv) {
     std::erase_if(table, [](const st::Finding& f) { return f.id != "A9"; });
     print(table, path);
     if (tsv && !write_tsv(table, tsv, path)) return 2;
-    return 0;
+    return facts.residency->complete && facts.residency->rejected == 0 ? 0 : 1;
   }
 #endif
 
