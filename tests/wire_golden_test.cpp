@@ -250,6 +250,7 @@ int main() {
   // Empty input and zero-length frame.
   CHECK(scan(Bytes{}, accept_all) == Result{0u});
   check_err(scan(Bytes(after_lead({std::byte{0}, std::byte{0}})), accept_all), {Fault::zero_length, 1, 14, 0, {}});
+  check_err(scan(Bytes(after_lead({std::byte{0}, std::byte{0}, std::byte{'A'}})), accept_all), {Fault::zero_length, 1, 14, 0, {}});
 
   // Truncation at every byte of every frame.
   for (const Frame& f : frames) {
