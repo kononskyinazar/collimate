@@ -17,8 +17,8 @@ Networking, DPDK/kernel bypass, FIX/OUCH, matching engine, UI, FPGA, Python bind
 ## 3. Platforms
 
 - **Dev + primary measurement:** Apple M5 (4P + 6E cores), 16 GB, macOS. Time: `mach_absolute_time` with `mach_timebase_info` (125/3 ns/tick measured), calibrated; no per-message timing on Mac. Counters: private `kperf`/`kperfdata` via `dlopen`, in an optional Mac-only tool. Measured on this M5: the kpep DB resolves `FIXED_CYCLES`, `FIXED_INSTRUCTIONS`, `ARM_BR_MIS_PRED`, `ARM_L1D_CACHE_REFILL`, `ARM_L1D_CACHE_LMISS_RD`.
-  - The older W1 gate (`apps/kperf_gate_mac.cpp`) took the minimum of three repeats per counter. All six ARM runs passed the fixed checks. One passed all checks. Three reported 0.000 random branch misses per branch and two reported 0.000 L1D refills per step at 64 MiB. Five single-sample runs with `BRANCH_MISPRED_NONSPEC` and `L1D_CACHE_MISS_LD_NONSPEC` all failed a configurable check and two also failed an instruction check. The logs (`docs/kperf/older-runs.txt`) do not establish the cause. The current gate takes the median of three and has not yet run with `sudo`.
-  - Mac headline rows publish cycles/msg, instructions/msg and IPC only. Branch-miss and L1D rows come from the optional x86 run or are marked unavailable. Instruments CPU Counters is not a fallback here (needs full Xcode). No invented selectors, no older-chip plist, no SIP/boot-arg changes. Scheduling: `QOS_CLASS_USER_INTERACTIVE` (macOS has no pinning; stated as a limitation).
+  - W1 gate (`apps/kperf_gate_mac.cpp`, needs `sudo`): **PASS** on 6 of 6 runs (`docs/kperf/gate.txt`). Thread counters start just below 2^64 and wrap during a run, so every delta must be modular. An earlier version clamped wrapped deltas to zero and read them as broken counters. The counts include kernel instructions, so a long, slow loop reads high.
+  - Mac headline rows publish cycles/msg, instructions/msg, IPC, branch misses/msg and L1D refills/msg. Instruments CPU Counters is not a fallback here (needs full Xcode). No invented selectors, no older-chip plist, no SIP/boot-arg changes. Scheduling: `QOS_CLASS_USER_INTERACTIVE` (macOS has no pinning; stated as a limitation).
 - **CI:** GitHub Actions Ubuntu 24.04 x86-64, pinned image/compilers: GCC 14 release; pinned Clang+libc++ with ASan+UBSan; short libFuzzer smoke. TSan job only once `v5-sharded` exists. No performance gates, no feed downloads in PR CI.
 - **Optional x86 bare metal (after verification):** Ubuntu live USB with persistence on a Windows PC, never installed. `perf`, serialized `rdtsc` pairs, affinity, 2 MB hugepages.
 - Toolchain: C++23 (no modules), Homebrew LLVM (libFuzzer) + Apple Clang, CMake + Ninja, `FetchContent` pinned to reviewed commits with archive hashes. Configure-time probes for `__cpp_lib_expected`, `__cpp_lib_byteswap`. **No floating point anywhere** (prices are integer Price(4) on the wire). Zero budget.
@@ -152,7 +152,7 @@ Sweep d ∈ {0,2,4,8,12,16}.
 ## 8. Layout
 
 ```
-include/collimate/   wire.hpp  book.hpp  sinks.hpp  verify.hpp  measure.hpp  (header-only)
+include/collimate/   wire.hpp  book.hpp (v0)  fast_book.hpp (v1+)  sinks.hpp  verify.hpp  measure.hpp  (header-only)
 apps/                replay (--book=v0|v1|v2|v2b|v3|v4|v5|diff), stats
 tests/ bench/ fuzz/ scripts/ (fetch.sh, mutants.py)
 ```
