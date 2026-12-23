@@ -56,12 +56,14 @@ class Mapping {
   std::size_t n_ = 0;
 };
 
-// Longest whole-frame prefix within `limit` bytes. A decode error keeps the
-// whole input, so the replay still reaches it and fails.
+// Whole frames within `limit` bytes. Bytes past the limit are never read; a
+// decode error inside it keeps the whole input, so the replay reaches it and fails.
 wire::Bytes prefix(wire::Bytes b, u64 limit) {
-  u64 end = 0;
-  const wire::Result r = wire::scan(b, [&]<class M>(const M&) { return (end += 2 + M::length) <= limit; });
-  return !r && end >= limit ? b.first(static_cast<std::size_t>(r.error().offset)) : b;
+  if (limit >= b.size()) return b;
+  const wire::Bytes cut = b.first(static_cast<std::size_t>(limit));
+  const wire::Result r = wire::scan(cut, [](const auto&) { return true; });
+  if (r) return cut;
+  return r.error().fault == wire::Fault::truncated ? cut.first(static_cast<std::size_t>(r.error().offset)) : b;
 }
 
 #if defined(__APPLE__)
