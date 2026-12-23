@@ -264,6 +264,10 @@ int run(const pmu::Session* s) {
   bool monotone = true;
   for (std::size_t i = 1; i < refill.size(); ++i) monotone = monotone && refill[i] + 50 >= refill[i - 1];
   checks.push_back({"L1D refills grow with footprint", monotone ? "yes" : "no", "non-decreasing (0.050 slack)", monotone});
+  const u64 lmiss_small = rows[3].s.d[pmu::l1d_lmiss_rd] * 1000 / chase_steps;
+  const u64 lmiss_large = rows[3 + footprints.size() - 1].s.d[pmu::l1d_lmiss_rd] * 1000 / chase_steps;
+  checks.push_back({"chase 16 KiB L1D load misses / step", milli(lmiss_small, 1000), "< 0.050", lmiss_small < 50});
+  checks.push_back({"chase 64 MiB L1D load misses / step", milli(lmiss_large, 1000), ">= 0.800", lmiss_large >= 800});
 
   if (auto r = s->armed(); !r) throw Failure{r.error()};
 
