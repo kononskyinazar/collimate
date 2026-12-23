@@ -1,3 +1,6 @@
+#include <type_traits>
+#include <utility>
+
 #include "book_fixture.hpp"
 
 using namespace fixture;
@@ -338,6 +341,23 @@ static void reconciliation_tracks_every_flow() {
   settled(b);
 }
 
+static_assert(!std::is_copy_constructible_v<Book> && !std::is_copy_assignable_v<Book>);
+static_assert(std::is_move_constructible_v<Book> && std::is_move_assignable_v<Book>);
+
+static void moved_book_keeps_its_orders_reachable() {
+  Book a(4);
+  CHECK(a.add(L, 1, Side::Bid, 100, 5000));
+  CHECK(a.add(L, 2, Side::Bid, 100, 5000));
+  Book b(std::move(a));
+  CHECK(b.exec(L, 1, 100, 7));
+  Book c(1);
+  c = std::move(b);
+  CHECK(c.replace(L, 2, 3, 50, 5100));
+  settled(c);
+  CHECK(c.top(L, Side::Bid) == (Top{5100, 50}));
+  CHECK_EQ(c.live_orders(), std::size_t{1});
+}
+
 int main() {
   add_with_newest_ref_appends_at_tail();
   top_is_best_price_per_side_and_locate();
@@ -360,4 +380,5 @@ int main() {
   nothing_moves_forward();
   exec_at_head_counts_only_continuous_e_on_the_head();
   reconciliation_tracks_every_flow();
+  moved_book_keeps_its_orders_reachable();
 }
