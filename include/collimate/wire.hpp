@@ -296,12 +296,13 @@ struct Access {
   static M make(const std::byte* p) noexcept { return M(p); }
 };
 
-[[gnu::cold, gnu::noinline]] inline Error describe(Bytes b, std::size_t off, u64 frame, Fault f) noexcept {
+[[gnu::cold, gnu::noinline]] inline Result fail(Bytes b, const std::byte* cur, u64 frame, Fault f) noexcept {
+  const auto off = static_cast<std::size_t>(cur - b.data());
   Error e{f, frame, off, {}, {}};
   const std::size_t left = b.size() - off;
   if (left >= 2) e.length = load_be<u16>(b.data() + off);
   if (left >= 3 && e.length > 0) e.tag = std::to_integer<u8>(b[off + 2]);
-  return e;
+  return std::unexpected(e);
 }
 }  // namespace detail
 
@@ -310,32 +311,33 @@ Result scan(Bytes bytes, C&& consume) {
   const std::byte* cur = bytes.data();
   const std::byte* const end = cur + bytes.size();
   u64 frame = 0;
-  auto fail = [&](Fault why) {
-    return Result(std::unexpect, detail::describe(bytes, static_cast<std::size_t>(cur - bytes.data()), frame, why));
-  };
   while (cur != end) {
     const std::size_t left = static_cast<std::size_t>(end - cur);
-    if (left < 2) [[unlikely]] return fail(Fault::truncated);
+    if (left < 2) [[unlikely]] return detail::fail(bytes, cur, frame, Fault::truncated);
     const std::size_t n = detail::load_be<u16>(cur);
-    if (n - 1 >= left - 2) [[unlikely]] return fail(n == 0 ? Fault::zero_length : Fault::truncated);
+    if (n - 1 >= left - 2) [[unlikely]] return detail::fail(bytes, cur, frame, n == 0 ? Fault::zero_length : Fault::truncated);
     const std::byte* const p = cur + 2;
     switch (static_cast<char>(*p)) {
-#define COLLIMATE_WIRE_CASE(M)                                                                    \
-  case M::tag:                                                                                    \
-    if (n != M::length) [[unlikely]] return fail(Fault::bad_length);                              \
-    if constexpr (M::side_at != 0)                                                                \
-      if (p[M::side_at] != std::byte{'B'} && p[M::side_at] != std::byte{'S'}) [[unlikely]]        \
-        return fail(Fault::bad_side);                                                             \
-    if constexpr (M::printable_at != 0)                                                           \
+#define COLLIMATE_WIRE_CASE(M)                                                                       \
+  case M::tag: {                                                                                     \
+    if (n != M::length) [[unlikely]] return detail::fail(bytes, cur, frame, Fault::bad_length);      \
+    if constexpr (M::side_at != 0) {                                                                 \
+      const int side = std::to_integer<int>(p[M::side_at]);                                          \
+      if ((side - 'B') * (side - 'S') != 0) [[unlikely]]                                             \
+        return detail::fail(bytes, cur, frame, Fault::bad_side);                                     \
+    }                                                                                                \
+    if constexpr (M::printable_at != 0)                                                              \
       if (p[M::printable_at] != std::byte{'Y'} && p[M::printable_at] != std::byte{'N'}) [[unlikely]] \
-        return fail(Fault::bad_printable);                                                        \
-    if (!consume(detail::Access::make<M>(p))) [[unlikely]] return fail(Fault::rejected);          \
-    cur += 2 + M::length;                                                                         \
-    break;
+        return detail::fail(bytes, cur, frame, Fault::bad_printable);                                \
+    const M view = detail::Access::make<M>(p);                                                       \
+    if (!consume(view)) [[unlikely]] return detail::fail(bytes, cur, frame, Fault::rejected);        \
+    cur += 2 + M::length;                                                                            \
+    break;                                                                                           \
+  }
       COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CASE)
 #undef COLLIMATE_WIRE_CASE
       default:
-        return fail(Fault::unknown_tag);
+        return detail::fail(bytes, cur, frame, Fault::unknown_tag);
     }
     ++frame;
   }

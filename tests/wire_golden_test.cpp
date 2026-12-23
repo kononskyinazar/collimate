@@ -74,9 +74,9 @@ std::vector<Frame> golden() {
       F('I', 50).num(11, u64(0xDADBDCDDDEDFE0E1)).num(19, u64(0xE2E3E4E5E6E7E8E9)).ch(27, 'S').tx(28, "GOOG    ")
           .num(36, u32(0xEAEBECED)).num(40, u32(0xEEEFF0F1)).num(44, u32(0xF2F3F4F5)).ch(48, 'C').ch(49, 'L'),
       F('N', 20).tx(11, "XOM     ").ch(19, 'A'),
-      F('O', 48).tx(11, "DLCR    ").ch(19, 'Y').num(20, u32(0x01010101)).num(24, u32(0x02020202))
-          .num(28, u32(0x03030303)).num(32, u64(0x0404040404040404)).num(40, u32(0x05050505))
-          .num(44, u32(0x06060606)),
+      F('O', 48).tx(11, "DLCR    ").ch(19, 'Y').num(20, u32(0x01020304)).num(24, u32(0x11121314))
+          .num(28, u32(0x21222324)).num(32, u64(0x3132333435363738)).num(40, u32(0x41424344))
+          .num(44, u32(0x51525354)),
   };
 }
 
@@ -154,8 +154,8 @@ void check(const RetailInterest& m) { CHECK(std::tuple(m.stock(), m.interest_fla
 void check(const DirectListing& m) {
   CHECK(std::tuple(m.stock(), m.open_eligibility(), m.min_price(), m.max_price(), m.near_price(), m.near_time(),
                    m.lower_collar(), m.upper_collar()) ==
-        std::tuple(SV("DLCR    "), 'Y', 0x01010101u, 0x02020202u, 0x03030303u, 0x0404040404040404ULL, 0x05050505u,
-                   0x06060606u));
+        std::tuple(SV("DLCR    "), 'Y', 0x01020304u, 0x11121314u, 0x21222324u, 0x3132333435363738ULL, 0x41424344u,
+                   0x51525354u));
 }
 
 Buf after_lead(const Buf& tail) {
@@ -171,7 +171,7 @@ Buf all_golden(const std::vector<Frame>& frames) {
   return stream;
 }
 
-const auto accept_all = [](const auto&) { return true; };
+const auto accept_all = [](auto&) { return true; };
 
 void check_err(const Result& r, Error want) { CHECK(!r && r.error() == want); }
 
