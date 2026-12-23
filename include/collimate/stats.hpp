@@ -463,7 +463,8 @@ inline Report report(const Facts& f) {
   r.add("a4.max_level_qty", f.max_level_qty);
   r.add("a4.v0_level_overflow", v.level_overflow);
 
-  r.verdict("A5", f.refs_issued, v.duplicate_ref == 0 && f.refs_reused == 0 && f.reuse_exact);
+  const bool reused = v.duplicate_ref != 0 || f.refs_reused != 0;
+  r.verdict("A5", reused || f.reuse_exact ? f.refs_issued : 0, !reused);
   r.add("a5.v0_duplicate_live_ref", v.duplicate_ref);
   r.add("a5.reused_day_wide", f.refs_reused);
 
@@ -498,9 +499,9 @@ inline Report report(const Facts& f) {
   r.verdict("A8", d.count(), w != 0);
   r.add("a8.W", w ? w : kWindows.back());
   r.add("a8.samples", d.count());
-  r.add("a8.p50", d.quantile(1, 2));
-  r.add("a8.p99", d.quantile(99, 100));
-  r.add("a8.p999", d.quantile(999, 1000));
+  r.add("a8.p50_upper_bound", d.quantile(1, 2));
+  r.add("a8.p99_upper_bound", d.quantile(99, 100));
+  r.add("a8.p999_upper_bound", d.quantile(999, 1000));
   r.add("a8.max", d.max());
   r.add("a8.W_rule", w);
   for (const u32 x : kWindows) r.add(std::format("a8.below_W{}_ppm", x), ppm(d.below(x), d.count()));

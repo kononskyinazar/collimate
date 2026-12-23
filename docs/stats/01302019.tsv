@@ -135,9 +135,9 @@ a7.policy.recenters_W4096	49798
 A8.verdict	FAIL
 a8.W	4096
 a8.samples	191113569
-a8.p50	1
-a8.p99	679
-a8.p999	4991
+a8.p50_upper_bound	1
+a8.p99_upper_bound	679
+a8.p999_upper_bound	4991
 a8.max	19999998
 a8.W_rule	0
 a8.below_W64_ppm	910057

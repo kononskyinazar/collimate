@@ -143,6 +143,10 @@ void broken_day() {
   const Report t = report(f);
   for (const char* id : {"A1.verdict", "A5.verdict", "A6.verdict", "v0.verdict"}) CHECK(value(t, id) == "FAIL");
   CHECK(value(t, "A4.verdict") == "PASS");
+
+  Feed beyond_bitset;
+  beyond_bitset.add(1, u64{1} << 34, Side::Bid, 1, 10000);
+  CHECK(value(report(beyond_bitset.run()), "A5.verdict") == "UNMEASURED");
 }
 
 void units_and_anchor_policy() {

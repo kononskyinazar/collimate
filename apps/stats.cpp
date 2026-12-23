@@ -61,7 +61,7 @@ class Mapping {
 wire::Bytes prefix(wire::Bytes b, u64 limit) {
   u64 end = 0;
   const wire::Result r = wire::scan(b, [&]<class M>(const M&) { return (end += 2 + M::length) <= limit; });
-  return !r && r.error().fault == wire::Fault::rejected ? b.first(static_cast<std::size_t>(r.error().offset)) : b;
+  return !r && end >= limit ? b.first(static_cast<std::size_t>(r.error().offset)) : b;
 }
 
 #if defined(__APPLE__)

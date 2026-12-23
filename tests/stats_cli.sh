@@ -20,6 +20,8 @@ if [ "$(uname)" = Darwin ]; then
   printf "$sys$sys" >"$dir/two.itch"
   "$stats" --window 20 "$dir/two.itch" >"$dir/out" || fail "--window cutting a whole frame failed: $(cat "$dir/out")"
   grep -qx 'a9.mapped_bytes	14' "$dir/out" || fail "--window 20 did not cut to one frame: $(cat "$dir/out")"
+  printf "$sys"'\000\000' >"$dir/bad_tail.itch"
+  "$stats" --window 14 "$dir/bad_tail.itch" >"$dir/out" || fail "--window read past its budget: $(cat "$dir/out")"
   "$stats" --window 1 "$dir/two.itch" >"$dir/out" && fail "--window replaying zero frames exited 0"
   expect_verdict A9 UNMEASURED
 fi
