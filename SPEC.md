@@ -1,0 +1,170 @@
+# collimate — Specification (final, council-approved 10/10 ×3)
+
+NASDAQ TotalView-ITCH 5.0 feed handler and full-depth (L3) order book in C++23.
+Original brief: `../01-itch-l3-orderbook-cpp.md`. This spec supersedes it where they differ.
+Council inputs: `council/r{1,2}-{opus,astra,gemini}.md`, resolutions in `council/r*-resolution.md`. Reference sketches: `council/r1-opus-code/collimate/book.hpp` (book core, compiled + tested), `council/r1-astra.md` §§1–5 (wire/harness/verify headers, compiled + smoke-tested). They are seeds, not the product.
+
+## 1. Thesis
+
+The field is crowded (~10 public ITCH books). The "249.85M msg/s = 4 ns/msg" claim (Apex-Wire) appears only in that repo's description; its README reports 8.72M msg/s single-thread full-day and 95.56 ns median tick-to-trade, i.e. 4 ns is a multi-core aggregate. collimate's headline is **verified correctness + counter-explained performance**, reported single-core first, with a sharded aggregate that states its core count. Cross-microarchitecture (M5 vs x86) is a bonus.
+
+Every number names its boundary, hardware, dataset hash, build, and counters. Predictions are written down **before** measuring and kept in `PERFORMANCE.md` next to the result.
+
+## 2. Non-goals (hard scope fence)
+
+Networking, DPDK/kernel bypass, FIX/OUCH, matching engine, UI, FPGA, Python bindings, multi-day analytics, export schema (deferred until Project 2A/2B is chosen), stats-fitted synthetic generator (deferred; CI uses the adversarial generator). Concurrency exists in exactly one place: the bounded `v5-sharded` rung (§5.6), built only after v4 is verified.
+
+## 3. Platforms
+
+- **Dev + primary measurement:** Apple M5 (4P + 6E cores), 16 GB, macOS. Time: `mach_absolute_time` with `mach_timebase_info` (125/3 ns/tick measured), calibrated; no per-message timing on Mac. Counters: private `kperf`/`kperfdata` via `dlopen`, in an optional Mac-only tool. Measured on this M5: the kpep DB resolves `FIXED_CYCLES`, `FIXED_INSTRUCTIONS`, `ARM_BR_MIS_PRED`, `ARM_L1D_CACHE_REFILL`, `ARM_L1D_CACHE_LMISS_RD`; a working counting session is **not yet demonstrated** (W1 gate). If it fails: no invented selectors, no older-chip plist; fall back to Instruments CPU Counters or time-only, and say so. Scheduling: `QOS_CLASS_USER_INTERACTIVE` (macOS has no pinning; stated as a limitation).
+- **CI:** GitHub Actions Ubuntu 24.04 x86-64, pinned image/compilers: GCC 14 release; pinned Clang+libc++ with ASan+UBSan; short libFuzzer smoke. TSan job only once `v5-sharded` exists. No performance gates, no feed downloads in PR CI.
+- **Optional x86 bare metal (after verification):** Ubuntu live USB with persistence on a Windows PC, never installed. `perf`, serialized `rdtsc` pairs, affinity, 2 MB hugepages.
+- Toolchain: C++23 (no modules), Homebrew LLVM (libFuzzer) + Apple Clang, CMake + Ninja, `FetchContent` pinned to reviewed commits with archive hashes. Configure-time probes for `__cpp_lib_expected`, `__cpp_lib_byteswap`. **No floating point anywhere** (prices are integer Price(4) on the wire). Zero budget.
+
+## 4. Data
+
+- `emi.nasdaq.com/ITCH/Nasdaq ITCH/`, ~4.8 GB .gz, ~10 GB raw. Never committed. `scripts/fetch.sh` verifies publisher md5, then locks decompressed SHA-256, byte count, frame count, type histogram in a committed manifest.
+- **01302019** (FOMC day): benchmarks + oracle. **12302019** (quiet): oracle, shard-imbalance and PGO training only — never timed.
+- Spec revision pinned: TotalView-ITCH 5.0 PDF (rev. Apr 28 2023); all 23 message layouts checked (Astra r1 §1).
+
+## 5. Architecture
+
+```
+mmap (read-only) ─► scan(): one checked loop, one switch, one std::expected per SCAN (not per message)
+                     │  typed lazy views (memcpy + byteswap; 6-byte timestamp via the 2 preceding bytes + mask)
+                     ▼
+           FastBook<RefIndex, PriceLadder, Sink>   ← handlers written once; each rung swaps ONE component
+                     │
+                     └─► Sink: on_delta(Delta) on every qty transition, on_fill(Fill) on E/C
+                          NullSink (compiles away) | DigestSink | AuditSink (diff mode only)
+```
+
+### 5.1 Decoder
+
+- Framing: BE16 length (includes type byte) + payload. Reject zero length, truncation, unknown tag, known tag with wrong length; report frame ordinal, byte offset, declared length, tag. Errors are built on the cold exit only. Arbitrary input is memory-safe (fuzzed).
+- **No raw byte ever becomes an index.** The decoder maps side `B`/`S` → `Side::Bid`/`Side::Ask` and printable `Y`/`N` → `bool`, and rejects every other byte as a framing error (§5.3). Error reports include length/tag only when present.
+- Book-relevant projection: A, F, E, C, X, D, U → handler calls. P, Q, I, B, R, S, H, h, L, N, … are decoded, counted, and handed to the audit consumer; they never mutate the displayed book. The benchmark workload is named **displayed-book E2E** (control state skipped, all frames still validated).
+- Book-only boundary input: 32 B host-endian `Event` {ref, aux, qty, px, loc, tag, flag, pad} for a fixed window (50M updates ≈ 1.6 GB). Private format, never the export schema; the B2 reader validates `tag`/`flag` like the decoder does.
+
+### 5.2 Book core (all rungs)
+
+- **Order: 32 B, `alignas(32)`** — `u64 ref; u32 qty; u32 lvl; u32 prev, next; u16 loc; Side side; 5 B pad`. No price (it lives on the Level), no hot/cold split (nothing is cold).
+- **Level: 16 B** — `u32 head, tail, price, qty`. Every Order stores `lvl`, so E/C/X/D never touch the price structure unless a level empties.
+- **Pools:** `Pool<T, &T::link>` of `cap+1`, value-initialized (prefaulted at setup), slot 0 = zeroed sentinel (failed lookups stay in bounds; empty `top()` is branch-free), LIFO free list through an existing field (no unions, no casts).
+- One global order pool + one global ref index (refs are day-unique); per-`stock_locate` ladder.
+- `key_of(side, x) = x ^ (u32(side) − 1)`: smaller key = better on both sides; ladders are side-agnostic.
+- **Semantics:** A/F append at tail. E: fill at resting price, printable. C: fill at message price with its printable flag; the order keeps its resting price and position. X reduces (to zero removes). D removes. U = remove old + add new ref at tail of new level, same pool slot, inherits side/locate; old level GC'd last (same-price U never frees/recreates the level). Nothing ever moves forward in a queue.
+- **Capacities** from `stats` × documented headroom (incl. U transients and hash slack); overflow → loud abort. Nothing grows on the hot path.
+
+### 5.3 Validation contract (replaces "unchecked in release")
+
+Always-on checks that read only lines the handler already loads: side/printable already typed by the decoder (§5.1); locate in range; ref found and `o.loc == loc`; `n − 1u < o.qty`; qty > 0 on A/U; level total representable; duplicate ref (fully in Flat, ring-slot-only in Ring; v0 catches the rest). Failure returns `false`; the book is then **poisoned** (memory-safe, state unspecified) and the driver stops — stop-on-first-error in diff, bench, and replay. No pre-validation pass, no rollback, no `[[assume]]`. Capacity exhaustion is a separate always-on abort.
+
+### 5.4 The ladder (each row attributes its delta to one cause)
+
+| Rung | RefIndex | PriceLadder | Loop | Measures |
+|---|---|---|---|---|
+| v0 | `unordered_map` | `std::map` + `std::list` | plain | oracle; independent code; counts violations |
+| v1 | `StdRefIndex` | `SortedLadder` | plain | pools + intrusive FIFO + Order→Level (allocates by design; count reported) |
+| v2 | `FlatRefIndex` | `SortedLadder` | plain | the hash alone |
+| v2b | `RingRefIndex` | `SortedLadder` | plain | ref locality alone |
+| v3 | winner(v2, v2b) | `DenseLadder<W>` | plain | the price structure alone |
+| v4 | same as v3 | same as v3 | **software-pipelined batch** | memory-level parallelism alone |
+| v5 | same as v4, per shard | same | 1 router + S workers | sharding (aggregate, core count stated) |
+
+- **FlatRefIndex (v2):** linear probing, pow2, Fibonacci hash of low-32 ref bits, 8 B slots {tag, idx}, idx 0 = empty, load ≤ 0.5. Full-ref check reads `pool[idx].ref` (the line needed next anyway). **Backward-shift deletion** (Knuth Alg. R): no tombstones, so probe lengths depend only on the live set, never on 300M messages of history.
+- **RingRefIndex (v2b):** `u32 ring[2^k]` by `ref & mask` (k=22 → 16 MB default; k from the order-lifetime-in-refs distribution); an older live order that collides on insert is evicted into a small FlatRefIndex spill. Occupied slot ⇔ live order (take clears it), so no flags. Correct for any ref distribution; the bet is locality (16–32 adjacent refs per line).
+- **DenseLadder<W> (v3):** per side: anchor, `u64 sum` + `bits[W/64]`, `u32 slot[W]` (level indices), sorted overflow vector. Whole-cent ticks only (`px % 100 != 0` → overflow). `best() = min(window via ctz, overflow.front())`, so **correctness is independent of the anchor policy**. Recenter when the side's best leaves the window; new anchor puts best at W/8; moves only u32 indices; count recenters and report them with tail figures. W = smallest pow2 covering p99.9 of A/F/U distance-from-best (stats), clamped to the supported range 64…4096 (wider distances go to overflow, still correct); W ≤ 1024 static (~77 MB), lazy slab for W = 2048 or 4096.
+- **Recorded prediction:** v2b→v3 is small or negative (E/C/X/D already bypass the ladder). v3→v4 is the large step.
+
+### 5.5 v4: software-pipelined replay
+
+A **continuous 64-slot ring** of decoded messages (not drain-and-refill batches), lookahead distance d. Stages per message type (U carries no side on the wire, so its new ladder slot waits for the old Order):
+
+| Stage | A/F | D/E/C/X | U |
+|---|---|---|---|
+| i+3d | `RefIndex::prefetch(ref)` (write intent) **and** ladder slot (side, px known) | `RefIndex::prefetch(ref)` | `RefIndex::prefetch(old_ref)` and `prefetch(new_ref)` |
+| i+2d | `levels[li]` via ladder peek | `RefIndex::peek(ref)` → prefetch `pool[idx]`; if the ring slot is empty, prefetch the spill slot here (a slot holding a newer colliding ref only shows at i+d; the spill prefetch is a hint, so missing it costs speed, not correctness) | `peek(old_ref)` → prefetch `pool[old_idx]` (+ spill on miss) |
+| i+d | `pool[L.tail]` | `levels[o.lvl]`; `pool[o.prev/next]` only if the message can remove the order (D, or `n >= o.qty`) | `levels[o.lvl]`, `pool[o.prev/next]`, new ladder slot using `o.side` |
+
+Sweep d ∈ {0,2,4,8,12,16}.
+- **Bounds before addresses:** prefetch stages run before validation, so ladder/locate prefetch is **skipped when `loc >= locate_count`** (exclusive bound; execution keeps the original locate and §5.3 rejects it) and dense slots are masked `& (W−1)`; every stored idx is < capacity (slot 0 sentinel); lookahead never reads past the populated entries (short tail, EOF). Prefetch is a hint; execution re-reads everything.
+- **Hazards are harmless by construction:** handlers take only message fields and re-look-up state, so an add-then-delete of the same ref inside the window is correct (council r2: 27,874 such cases in 300k ops, no failure).
+- **Scalar error order is preserved:** messages execute strictly in order; an earlier semantic failure stops the run before a later frame's framing error is reported.
+- The ring stays live across Mac 64-frame batch-tail boundaries. Rationale for the rung: Apple's DMP chases pointers, not u32 indices.
+
+### 5.6 v5: sharded (bounded, ~250 LOC, after v4 is verified)
+
+- **Router** (one core) reads the raw mmap (no offline pre-sharding), runs the same framing validation as `scan`, requires a complete frame with ≥3 payload bytes before reading `stock_locate`, routes by a fixed symbol-agnostic hash, and copies the framed bytes into the shard's current 16 KB chunk after checking space (prefix included). Per shard: SPSC ring of 64–128 chunks, `alignas(128)` indices, one release-store per chunk. Control frames go to every shard (or to a designated shard, stated).
+- **Workers** each run an unmodified, verified v4 book with **per-shard `Caps`**: ring k scaled so S rings fit the M5's 16 MB shared L2, pools and ladders scaled so total RAM ≈ 1× single-core. No `thread_local` state anywhere in the book (DenseLadder recenter scratch is per-book; council r2 found and fixed a thread_local bug).
+- **Default S = 3** workers + 1 router on the M5's 4 P-cores, all threads `QOS_CLASS_USER_INTERACTIVE`; P/E placement is unverifiable on macOS and stated as a limitation.
+- **Failure:** any router or worker failure sets a shared abort flag that unblocks ring waits; the run is rejected.
+- **Verification (v5's substitute for global lockstep):** in verification builds each worker compares the frames it consumed, in order, against an independent filter of the raw file for its shard, including controls and final exhaustion (catches a dropped A/E pair that EOD walks could miss). At common global cuts all shards drain, then Σ shard digests == v0 digest and per-locate walks equal v0. TSan job in CI.
+- **Report** aggregate ns/msg, total cores (router included), per-core msg/s (÷ S+1), worst-shard imbalance on both days (timing on 01302019 only). B4 is timed from first routing to last worker drain.
+
+## 6. Verification
+
+1. **State digest** (DigestSink): `D = Σ qty_i · G(ref_i, price_i, locate_i, side_i) mod 2^64`, G = splitmix64 finalizer forced odd; each Delta does `D += (u64(new) − u64(old))·G` (wrapping u64, operands widened first). Inputs come from **book state** (resting level price, book-computed qty), never echoed from the message. A single changed quantity at fixed identity with faithful deltas is detected with certainty (odd G invertible mod 2^64); other errors probabilistically. No `priority_seq`.
+2. **Diff mode (`replay --book=diff`, v0 vs vN in lockstep):** after **every** message compare handler results, fills, digest, top-of-book of the touched locate, every touched level's (qty, head ref, tail ref) — U touches two levels; E/C/X/D/U take their level from v0's state *before* the message; an absent level compares as (0, 0, 0) — plus (prev ref, next ref) of every order whose links the message changed, and "not live" for every removed ref. The set of orders whose links changed is identified from v0's state before the message. With the neighbour-link check, every planted FIFO and link mutant, and the index-leak mutant, was caught at its first-effect message with walks disabled. An index entry dropped without a book-state change (ring eviction) surfaces at the next use of that ref (6 messages later in council r2) and is caught at once by the hash/ring stress test (§6.6). The first mismatch therefore has an exact frame ordinal; the dump is that locate's last 32 relevant messages plus the originating add of every ref involved → becomes a scenario test.
+3. **Queue order is verified explicitly** (ITCH processing never reads it, so no later message exposes a FIFO bug): every 5M frames and at EOD, a full structural walk — links valid both ways, head/tail, price order, no cycles, no stale bitmask bits, free/live partition, one index entry per live order, **strictly ascending ref within each level** (assumption A1) — and the digest recomputed from the walk equals the incremental one; FIFO rows are compared against v0 at each walk, and after **every** step on scenario and generated traces.
+   **What is claimed:** per-message equality of everything listed in §6.2 (first *observed* mismatch reported), and exact full-queue equality at compared cuts. Nothing stronger.
+4. **Model check against NASDAQ:** v0 counts `exec_at_head` = share of E messages, during continuous trading as defined by S/H state, whose target is the head of its level *before* the fill. Published; expected ≈100%. It tests the FIFO model against NASDAQ, not v0-vs-vN.
+5. **Invariants on real days:** v0 violation counters all 0; global share reconciliation at EOF (Σ added [A + F + U-new] = Σ E + Σ C + Σ X + Σ D residual + Σ U-old residual + Σ live); crossed books classified and reported with examples, not waived.
+6. **Test pyramid:** golden fixtures for every field of all 23 types (hand-recorded expected values) → scenario tests per message/edge case → adversarial generator (3 symbols, tied prices, same-price U, slot reuse, both printable flags) with v0-vs-vN diff after every op and a shrinker → **small-config tests** that the full day cannot reach: W=64 dense window, 2^6 ring, adversarial hash stress vs `unordered_map` with forced tag collisions, malformed-op cases → full-day diff on both days.
+7. **Mutation check:** the planted-bug list from council r1 (incl. U-keeps-head, backward-shift off-by-one) must each be caught by a named test: at its first-effect message where §6.2 applies, and for index-only mutants (ring eviction drop) by the hash/ring stress test. The wrong-anchor mutant is excluded: it preserves correctness by design and is tracked as a recenter-count observation. Kept as `scripts/mutants.py`.
+8. **Independent cross-check:** W1 capability test of `bbalouki/itch` (decoder) and `groovg/itch-book` (book) at pinned commits. Compare TSV snapshots (L = level totals, R = per-order rows in FIFO rank, Z = counts) at fixed frame cuts for AAPL/SPY/QQQ/TSLA full day and all symbols over [09:30, 10:00), built from file start. If a tool exposes only aggregates, the claim is limited to L2 for that tool. Unsupported comparisons are reported as gaps, not passes.
+9. **Allocation guard:** "zero intercepted global `operator new` calls on the replay thread in the armed scope" — abort in tests, count in bench, applies to v2+ (v1's count is reported, never a rejection). Armed separately on the replay thread, the router and every worker; hits are summed; v0/diff observers excluded. Linked once into an unsanitized executable with a deliberate-allocation positive control; sanitizer jobs build without it. Does not claim to cover `malloc`/`mmap`/system libs.
+10. **Fuzzing:** libFuzzer on `scan` with seeds for every length, truncation, ±1 lengths, unknown tags, unaligned starts; every accessor forced into a checksum.
+
+### Assumptions `stats` must prove (W1)
+
+| # | Assumption | Used by | If false |
+|---|---|---|---|
+| A1 | refs strictly increase in A/F/U order | FIFO ≡ ref order (§6.3) | u32 seq in Order padding (free), check seq order |
+| A2 | displayed prices ≥ $1 are whole-cent | v3 hit rate | still correct (overflow), slower |
+| A3 | most removals within 2^k refs of the add | v2b speed | still correct; v2b no-go |
+| A4 | max level total < 2^32 | 16 B Level | link rejects; widen → 32 B Level |
+| A5 | no duplicate refs in a day | ring's partial dup check | v0 counts; must be 0 |
+| A6 | E/C/X/D/U locate = order's locate | ownership check | rejected as malformed |
+| A7 | peak live orders/levels, per-locate levels per side, per-side overflow-level peak, max locate | Caps (incl. DenseLadder overflow reserve) | loud abort |
+| A8 | distance-from-best distribution | W | W choice only |
+| A9 | full day stays resident on 16 GB: Δmajor faults = 0, Δ`ri_pageins` = 0, Δ`ri_diskio_bytesread` = 0 (`proc_pid_rusage`) | full-day E2E headline | publish the failure; headline = largest fault-free contiguous window. Provisional until real arenas exist (re-run in W4) |
+
+## 7. Benchmarks
+
+| Boundary | Timed work | Notes |
+|---|---|---|
+| B1 decode | scan + project + consume every projected field into sums | exact totals vs fixtures |
+| B2 book-only | read Event window → handlers, NullSink | no parser |
+| B3 displayed-book E2E, 1 core | scan + fused projection + book, NullSink | **primary headline** |
+| B4 sharded E2E | v5 on the raw file | aggregate + core count + per-core |
+
+- Never add B1+B2 to predict B3. One variant per process. Anti-DCE: after the timer stops, compute the canonical state digest by walk and assert equality with v0's — costs 0 ns inside the timed loop. A separate row shows DigestSink overhead.
+- **Protocol:** verify input identity; preflight memory (mapping + arenas + slack + OS); fault in and touch everything; one untimed identical replay, verified; reset to identical logical state keeping pages resident; 5 accepted repetitions (≤10 attempts), each shown with median and range, no outlier deletion. Reject a trial on: nonzero Δmajor faults / Δpageins / Δdisk bytes read; any intercepted allocation (v2+); invalid timer; replay not completed; frame/update counts not exactly the frozen interval's (checked in release, assertions off); output mismatch; B1 sums ≠ the interval's reference totals. Log rejections. Cuts are frozen before timing; any preceding prefix is replayed untimed before each trial. Denominators: B1/B3/B4 per raw frame, B2 per update. Report minor faults, peak RSS, page-ins/compression.
+- **Mac tails:** exclusive end offsets of 64-frame batches built before timing; successive `mach_absolute_time` stamps at batch ends after an initial baseline (short remainder processed outside the histogram); report ns per 64 (p50/p99/p99.9/max) — labeled batch tails, never per-message. x86 (optional): serialized rdtsc pairs per message, empty-pair cost reported.
+- **Counters per headline row:** cycles/msg, instructions/msg, IPC, branch-misses/msg, L1D refills/msg (exact event names), plus allocs (0), peak RSS, bytes/live order, recenters, dataset hash, flags. x86 adds LLC/dTLB misses and MLP (`L1D_PEND_MISS`).
+- **Recorded hypotheses (Gemini r1, to be confirmed or refuted):** M5 B3 credible 6.5–8.5 ns/msg (stretch 4.8–6.0); M5 B4 (1 router + 3 workers) 2.4–3.2 ns/msg aggregate; router ceiling ~6 cycles/msg. These are predictions, not claims.
+- **Experiments for "What Didn't Work"** (each one row, kept or reverted on numbers): branchless sentinel DLL, no-links ablation (cost of L3 vs L2), dispatch variants (switch vs PGO-ordered ifs), prefetch distance sweep, DenseLadder vs SortedLadder, W sweep, SIMD in the book.
+- Build presets: `dev` (ASan+UBSan, checked), `release`, `release-pgo` (+ThinLTO, trained out-of-sample on 12302019; timed on 01302019).
+
+## 8. Layout
+
+```
+include/collimate/   wire.hpp  book.hpp  sinks.hpp  verify.hpp  measure.hpp  (header-only)
+apps/                replay (--book=v0|v1|v2|v2b|v3|v4|v5|diff), stats
+tests/ bench/ fuzz/ scripts/ (fetch.sh, mutants.py)
+```
+
+## 9. Roadmap (verification first)
+
+- **W1** wire.hpp (23 types, golden fixtures), fuzz, `stats` (A1–A9), v0, scenario tests, kperf session gate, residency gate, external-tool capability test, CI skeleton
+- **W2** v1, v2, v2b, DigestSink, diff mode, adversarial generator + shrinker, small-config tests, full-day diff + invariants on both days
+- **W3** structural walk, cross-check, mutation script, v3 + W=64 small-config tests → **correctness complete for v0–v3** (evidence table per variant; v4/v5 repeat every applicable gate)
+- **W4** bench harness (B1–B3, protocol, batch tails, counters), first ladder table, v4 pipelining
+- **W5** v5-sharded + TSan, B4, "What Didn't Work" experiments
+- **W6** optional x86 live-USB run, PERFORMANCE.md + README
+- If time is tight, cut in this order: v5, v2b, external cross-check of the second tool.
+
+## 10. Open (resolved by data)
+
+W and anchor policy; v2b go/no-go and k; v2 vs v2b as v3's index; whether A1 holds; residency fallback window.

@@ -1,0 +1,9 @@
+# Raw NASDAQ feed files: never commit (SPEC §4)
+data/*.gz
+data/*.NASDAQ_ITCH50
+data/*.itch
+build*/
+.cache/
+*.profraw
+*.profdata
+.DS_Store
