@@ -1,10 +1,9 @@
-// stats over hand-built feeds: one clean day with a known distance, span and
-// overflow profile, one whose refs go back in time and still keep ref
-// priority, and one that breaks A1, A5 and A6.
+// stats over hand-built feeds, histogram/ring/anchor units, and A9 verdicts.
 #include "check.hpp"
 
 #include <collimate/stats.hpp>
 
+#include <algorithm>
 #include <string_view>
 #include <vector>
 
@@ -27,7 +26,6 @@ class Feed {
   Feed& replace(u16 loc, u64 ref, u64 new_ref, u32 qty, u32 px) {
     return head('U', 35, loc).num(ref).num(new_ref).num(qty).num(px);
   }
-
   Facts run() {
     CHECK_EQ(b_.size(), end_);
     return analyze(b_);
@@ -45,7 +43,6 @@ class Feed {
     return *this;
   }
   Feed& ch(char c) { return num(u8(c)); }
-  // Stock fields are 8 bytes, space padded.
   Feed& text(std::string_view s) {
     for (unsigned i = 0; i < 8; ++i) ch(i < s.size() ? s[i] : ' ');
     return *this;
@@ -59,94 +56,62 @@ class Feed {
 };
 
 const Finding& row(const std::vector<Finding>& t, std::string_view id) {
-  for (const Finding& f : t)
-    if (f.id == id) return f;
-  CHECK(false);
-  std::abort();
+  const auto it = std::ranges::find(t, id, &Finding::id);
+  CHECK(it != t.end());
+  return *it;
 }
 
 u64 number(const Finding& f, std::string_view key) {
-  for (const Number& n : f.numbers)
-    if (n.key == key) return n.value;
-  CHECK(false);
-  std::abort();
+  const auto it = std::ranges::find(f.numbers, key, &Number::key);
+  CHECK(it != f.numbers.end());
+  return it->value;
 }
 
 void clean_day() {
   constexpr u16 L = 1;
   Feed feed;
   feed.sys('O').dir(L, "AAPL").state(L, 'T').sys('Q');
-  feed.add(L, 1, Side::Bid, 100, 100000)   // $10.00, empty side: no distance
+  feed.add(L, 1, Side::Bid, 100, 100000)   // empty side
       .add(L, 2, Side::Bid, 100, 99900)    // d = 1
       .add(L, 3, Side::Bid, 100, 99000)    // d = 10
-      .add(L, 4, Side::Bid, 100, 90000)    // d = 100: outside W=64
+      .add(L, 4, Side::Bid, 100, 90000)    // d = 100 (outside W=64)
       .add(L, 5, Side::Bid, 100, 100100)   // improves best, d = 0
       .add(L, 6, Side::Bid, 50, 99955)     // sub-penny >= $1
       .add(L, 7, Side::Ask, 100, 101000)   // empty side
-      .exec(L, 5, 100)                     // head of its level
-      .add(L, 8, Side::Bid, 10, 100000)    // d = 0, queued behind ref 1
-      .exec(L, 1, 10)                      // head, partial
+      .exec(L, 5, 100)
+      .add(L, 8, Side::Bid, 10, 100000)    // d = 0
+      .exec(L, 1, 10)
       .del(L, 2)
-      .replace(L, 3, 9, 100, 99800);       // d = 2 against best 100000
+      .replace(L, 3, 9, 100, 99800);       // d = 2
   feed.dir(2, "MSFT").state(2, 'H').add(2, 10, Side::Bid, 5, 50000).add(2, 11, Side::Ask, 5, 49900);
   feed.dir(3, "QQQ").state(3, 'T').add(3, 12, Side::Bid, 7, 30000).add(3, 13, Side::Ask, 9, 30000);
   const Facts f = feed.run();
 
-  CHECK(!f.decode_error);
-  CHECK_EQ(f.frames, u64(24));
-  CHECK_EQ(f.types['A'], u64(12));
-  CHECK_EQ(f.refs_issued, u64(13));
-  CHECK_EQ(f.refs_non_increasing, u64(0));
-  CHECK_EQ(f.refs_reused, u64(0));
+  CHECK(!f.decode_error && f.frames == 24 && f.types['A'] == 12);
+  CHECK(f.refs_issued == 13 && f.refs_non_increasing == 0 && f.refs_reused == 0);
+  CHECK(f.priced_ge_dollar == 13 && f.priced_ge_dollar_whole == 12);
 
-  CHECK_EQ(f.priced_ge_dollar, u64(13));
-  CHECK_EQ(f.priced_ge_dollar_whole, u64(12));
-
-  // Distances {1, 10, 100, 0, 0, 2}: 5 of 6 < 64, all < 128.
-  CHECK_EQ(f.distance.count(), u64(6));
-  CHECK_EQ(f.distance.quantile(1, 2), u64(1));
-  CHECK_EQ(f.distance.max(), u64(100));
-  CHECK_EQ(f.dist_improves, u64(1));
-  CHECK_EQ(f.dist_sub_penny, u64(1));
-  CHECK_EQ(f.dist_empty_side, u64(6));
+  // Distances {1, 10, 100, 0, 0, 2}: 5/6 < 64, 6/6 < 128.
+  CHECK(f.distance.count() == 6 && f.distance.quantile(1, 2) == 1 && f.distance.max() == 100);
+  CHECK(f.dist_improves == 1 && f.dist_sub_penny == 1 && f.dist_empty_side == 6);
   CHECK_EQ(window_w(f.distance).value(), u32(128));
 
-  // Bid side at peak: 100100 100000 99955(sub) 99900 99000 90000.
-  CHECK_EQ(f.peak_side_levels, u64(6));
-  CHECK_EQ(f.peak_overflow[0], u64(2));  // W=64: 90000 and the sub-penny level
+  CHECK(f.peak_side_levels == 6 && f.peak_overflow[0] == 2);
   for (std::size_t w = 1; w < kWindows.size(); ++w) CHECK_EQ(f.peak_overflow[w], u64(1));
-  // Best moves at most 1 tick from where each side was first anchored.
   CHECK(f.policy_peak_overflow == f.peak_overflow);
   for (const u64 n : f.policy_recenters) CHECK_EQ(n, u64(0));
-  CHECK_EQ(f.peak_live_orders, u64(10));
-  CHECK_EQ(f.peak_live_levels, u64(9));
+  CHECK(f.peak_live_orders == 10 && f.peak_live_levels == 9);
 
-  // Removal spans: E5 at max 7 -> 2, D2 -> 6, U-old 3 -> 5. Refs are dense
-  // and increasing, so issue distances are the same {2, 6, 5}.
-  CHECK_EQ(f.removal_span.count(), u64(3));
-  CHECK_EQ(f.removal_span.max(), u64(6));
-  CHECK_EQ(f.removal_issue_distance.count(), u64(3));
-  CHECK_EQ(f.removal_issue_distance.max(), u64(6));
+  CHECK(f.removal_span.count() == 3 && f.removal_span.max() == 6);
+  CHECK(f.removal_issue_distance.count() == 3 && f.removal_issue_distance.max() == 6);
   CHECK_EQ(f.removal_issue_distance.below(6), u64(2));
-  CHECK_EQ(f.level_inserts, u64(13));
-  CHECK_EQ(f.level_non_tail_inserts, u64(0));
-  CHECK_EQ(f.refs_non_increasing_in_locate, u64(0));
+  CHECK(f.level_inserts == 13 && f.level_non_tail_inserts == 0 && f.refs_non_increasing_in_locate == 0);
+  CHECK(f.max_level_qty == 110 && f.violations.total() == 0 && f.reconciles);
 
-  CHECK_EQ(f.max_level_qty, u64(110));
-  CHECK_EQ(f.violations.total(), u64(0));
-  CHECK(f.reconciles);
-
-  CHECK_EQ(f.exec_gated.execs, u64(2));
-  CHECK_EQ(f.exec_gated.at_head, u64(2));
-  CHECK_EQ(f.exec_behind_younger_head, u64(0));
-  CHECK_EQ(f.exec_gated_at_min_ref, u64(2));
-  CHECK(!f.first_off_model);
-  CHECK_EQ(f.crossed.size(), std::size_t{2});
-  CHECK(f.crossed[0].at == "S 'Q'" && f.crossed[0].examples.empty());
+  CHECK(f.exec_gated == (ExecModel{2, 2}) && f.exec_behind_younger_head == 0 && f.exec_gated_at_min_ref == 2);
+  CHECK(!f.first_off_model && f.crossed.size() == 2 && f.crossed[0].at == "S 'Q'" && f.crossed[0].examples.empty());
   const CrossSnapshot& eof = f.crossed[1];
-  CHECK_EQ(eof.crossed_other, u64(1));
-  CHECK_EQ(eof.locked_trading, u64(1));
-  CHECK_EQ(eof.examples.size(), std::size_t{2});
+  CHECK(eof.crossed_other == 1 && eof.locked_trading == 1 && eof.examples.size() == 2);
   CHECK(f.names[eof.examples[0].loc] == "MSFT");
   CHECK_EQ(f.rings.size(), std::size_t{kRingMax - kRingMin + 1});
   for (const RingFacts& g : f.rings) CHECK(g.evictions == 0 && g.ring_lookups == g.lookups);
@@ -157,282 +122,185 @@ void clean_day() {
   CHECK(row(t, "A9").verdict == Verdict::unmeasured);
 }
 
-// Orders entered before the open arrive at the open with their entry-time
-// refs; NASDAQ fills them first, and so does v0.
 void older_ref_keeps_priority() {
   Feed feed;
-  feed.sys('Q').state(1, 'T');
-  feed.add(1, 20, Side::Bid, 100, 10000)
-      .add(1, 30, Side::Bid, 100, 10000)
-      .add(1, 10, Side::Bid, 100, 10000)  // ahead of 20 and 30
-      .add(1, 25, Side::Bid, 100, 10000)  // between 20 and 30
-      .exec(1, 10, 100)
-      .exec(1, 20, 40);
+  feed.sys('Q').state(1, 'T')
+      .add(1, 20, Side::Bid, 100, 10000).add(1, 30, Side::Bid, 100, 10000)
+      .add(1, 10, Side::Bid, 100, 10000).add(1, 25, Side::Bid, 100, 10000)
+      .exec(1, 10, 100).exec(1, 20, 40);
   const Facts f = feed.run();
 
-  CHECK_EQ(f.refs_non_increasing, u64(2));
-  CHECK_EQ(f.level_inserts, u64(4));
-  CHECK_EQ(f.level_non_tail_inserts, u64(2));
-  CHECK_EQ(f.first_non_tail_insert->ref, u64(10));
-  CHECK_EQ(f.first_non_tail_insert->prev_max, u64(30));
-  CHECK(f.exec_gated == (ExecModel{2, 2}));
-  CHECK_EQ(f.exec_gated_at_min_ref, u64(2));
-  CHECK(!f.first_off_model);
-  // Ref 10 dies after 25 was added: one later add, though 20 below the max ref.
-  CHECK_EQ(f.removal_issue_distance.count(), u64(1));
-  CHECK_EQ(f.removal_issue_distance.max(), u64(1));
-  CHECK_EQ(f.removal_span.max(), u64(20));
-  const auto t = findings(f);
-  CHECK(row(t, "A1").verdict == Verdict::pass);
+  CHECK(f.refs_non_increasing == 2 && f.level_inserts == 4 && f.level_non_tail_inserts == 2);
+  CHECK(f.first_non_tail_insert->ref == 10 && f.first_non_tail_insert->prev_max == 30);
+  CHECK(f.exec_gated == (ExecModel{2, 2}) && f.exec_gated_at_min_ref == 2 && !f.first_off_model);
+  CHECK(f.removal_issue_distance.count() == 1 && f.removal_issue_distance.max() == 1 && f.removal_span.max() == 20);
+  CHECK(row(findings(f), "A1").verdict == Verdict::pass);
 }
 
 void broken_day() {
   Feed feed;
-  feed.sys('Q').state(1, 'T');
-  feed.add(1, 10, Side::Bid, 100, 10000)
-      .add(1, 5, Side::Bid, 100, 10000)   // below the day max: lands ahead of 10
-      .add(1, 10, Side::Ask, 100, 10100)  // A5: live duplicate, rejected by v0
-      .exec(2, 5, 1)                      // A6: ref 5 lives on locate 1
+  feed.sys('Q').state(1, 'T')
+      .add(1, 10, Side::Bid, 100, 10000)
+      .add(1, 5, Side::Bid, 100, 10000)
+      .add(1, 10, Side::Ask, 100, 10100)  // A5 live duplicate
+      .exec(2, 5, 1)                      // A6 wrong locate
       .del(1, 5)
-      .add(1, 5, Side::Bid, 1, 10000)     // A5 day-wide: 5 again after it died, ahead of 10 again
-      .exec(1, 10, 1)                     // A1: 5 is the smallest live ref, yet 10 fills
+      .add(1, 5, Side::Bid, 1, 10000)     // A5 day-wide reuse
+      .exec(1, 10, 1)                     // A1 off-model
       .exec(1, 5, 1);
   const Facts f = feed.run();
 
-  CHECK_EQ(f.refs_issued, u64(4));
-  CHECK_EQ(f.refs_non_increasing, u64(3));
-  CHECK(f.first_non_increasing.has_value());
-  CHECK_EQ(f.first_non_increasing->frame, u64(3));
-  CHECK_EQ(f.first_non_increasing->ref, u64(5));
-  CHECK_EQ(f.first_non_increasing->prev_max, u64(10));
-  CHECK_EQ(f.refs_reused, u64(2));
-  CHECK_EQ(f.refs_non_increasing_in_locate, u64(3));
-  CHECK_EQ(f.level_inserts, u64(3));
-  CHECK_EQ(f.level_non_tail_inserts, u64(2));
-  CHECK_EQ(f.first_non_tail_insert->ref, u64(5));
-  CHECK_EQ(f.first_non_tail_insert->prev_max, u64(10));
-  CHECK_EQ(f.violations.duplicate_ref, u64(1));
-  CHECK_EQ(f.violations.wrong_locate, u64(1));
-  CHECK_EQ(f.violations.total(), u64(2));
-  CHECK_EQ(f.rejected, u64(2));
-  CHECK_EQ(f.exec_all, u64(2));
-  CHECK_EQ(f.exec_all_at_head, u64(1));
-  CHECK_EQ(f.exec_behind_younger_head, u64(0));
-  CHECK_EQ(f.exec_all_at_min_ref, u64(1));
-  CHECK(f.exec_gated == (ExecModel{2, 1}));
-  CHECK_EQ(f.exec_gated_at_min_ref, u64(1));
-  CHECK_EQ(f.first_off_model->frame, u64(8));
-  CHECK_EQ(f.first_off_model->ref, u64(10));
-  CHECK_EQ(f.first_off_model->prev_max, u64(5));
-  CHECK(f.reconciles);
+  CHECK(f.refs_issued == 4 && f.refs_non_increasing == 3 && f.refs_reused == 2 && f.refs_non_increasing_in_locate == 3);
+  CHECK(f.first_non_increasing && f.first_non_increasing->frame == 3 && f.first_non_increasing->ref == 5 &&
+        f.first_non_increasing->prev_max == 10);
+  CHECK(f.level_inserts == 3 && f.level_non_tail_inserts == 2 && f.first_non_tail_insert->ref == 5 &&
+        f.first_non_tail_insert->prev_max == 10);
+  CHECK(f.violations.duplicate_ref == 1 && f.violations.wrong_locate == 1 && f.violations.total() == 2 && f.rejected == 2);
+  CHECK(f.exec_all == 2 && f.exec_all_at_head == 1 && f.exec_behind_younger_head == 0 && f.exec_all_at_min_ref == 1);
+  CHECK(f.exec_gated == (ExecModel{2, 1}) && f.exec_gated_at_min_ref == 1 && f.reconciles);
+  CHECK(f.first_off_model->frame == 8 && f.first_off_model->ref == 10 && f.first_off_model->prev_max == 5);
 
   const auto t = findings(f);
   for (const char* id : {"A1", "A5", "A6", "v0"}) CHECK(row(t, id).verdict == Verdict::fail);
   CHECK(row(t, "A4").verdict == Verdict::pass);
 }
 
-void histogram_bounds() {
+void units_and_anchor_policy() {
   Histogram h;
   for (u64 v = 0; v < 1000; ++v) h.add(v * 1000);
-  for (unsigned k = 7; k < 20; ++k) {
-    const u64 x = u64(1) << k;
-    CHECK_EQ(h.below(x), (x + 999) / 1000);
-  }
+  for (unsigned k = 7; k < 20; ++k) CHECK_EQ(h.below(u64(1) << k), ((u64(1) << k) + 999) / 1000);
   const u64 p50 = h.quantile(1, 2);
-  CHECK(p50 >= 499000 && p50 <= 499000 + 499000 / 64);
-  CHECK_EQ(h.quantile(1, 1), u64(999000));
+  CHECK(p50 >= 499000 && p50 <= 499000 + 499000 / 64 && h.quantile(1, 1) == 999000);
 
   RingSim ring(2);
   ring.insert(1);
-  ring.insert(5);  // same slot: 1 goes to the spill
+  ring.insert(5);
   ring.lookup(1);
   ring.lookup(5);
   ring.remove(1);
-  ring.insert(9);  // evicts 5
-  CHECK_EQ(ring.evictions(), u64(2));
-  CHECK_EQ(ring.peak_spill(), u64(1));
-  CHECK_EQ(ring.lookups(), u64(2));
-  CHECK_EQ(ring.ring_lookups(), u64(1));
+  ring.insert(9);
+  CHECK(ring.evictions() == 2 && ring.peak_spill() == 1 && ring.lookups() == 2 && ring.ring_lookups() == 1);
 
-  SideLevels ask;
-  ask.insert(10001, key_of(Side::Ask, 10001));  // sub-penny best
-  ask.insert(10100, key_of(Side::Ask, 10100));  // ceil(99/100) = 1 tick
-  ask.insert(16400, key_of(Side::Ask, 16400));  // ceil(6399/100) = 64 ticks
   static_assert(ticks_from_best(10001, 10100) == 1 && ticks_from_best(10001, 16400) == 64);
   static_assert(ticks_from_best(10100, 10001) == 0);
-  CHECK_EQ(ask.overflow(64), u64(1));  // from 10100, 16400 is tick 63: only the sub-penny level is out
-  CHECK_EQ(ask.overflow(128), u64(1));
-}
+  auto put = [](SideLevels& L, Side s, u32 px) { L.insert(px, key_of(s, px)); };
+  auto drop = [](SideLevels& L, Side s, u32 px) { L.erase(px, key_of(s, px)); };
 
-// SPEC 5.4 at W = 64: the anchor puts the best whole-cent level at tick 8 and
-// stays until that level leaves the window, so the window reaches 55 ticks
-// behind best, not 63.
-void anchor_policy_at_w64() {
+  SideLevels sub;
+  put(sub, Side::Ask, 10001);
+  put(sub, Side::Ask, 10100);
+  put(sub, Side::Ask, 16400);
+  CHECK(sub.overflow(64) == 1 && sub.overflow(128) == 1);
+
+  // SPEC §5.4 anchor policy at W = 64 on Ask and Bid.
   constexpr u32 W = 64;
   SideLevels ask;
   i64 anchor = SideLevels::kUnanchored;
-  auto put = [&](u32 px) { ask.insert(px, key_of(Side::Ask, px)); };
-  auto drop = [&](u32 px) { ask.erase(px, key_of(Side::Ask, px)); };
+  put(ask, Side::Ask, 10000);
+  CHECK(!ask.recenter(anchor, W, Side::Ask) && anchor == 10000 - 8 * 100);
+  put(ask, Side::Ask, 15500);
+  put(ask, Side::Ask, 15600);
+  CHECK(!ask.recenter(anchor, W, Side::Ask) && ask.overflow_at(anchor, W) == 1 && ask.overflow(W) == 0);
+  put(ask, Side::Ask, 9100);
+  CHECK(ask.recenter(anchor, W, Side::Ask) && anchor == 9100 - 8 * 100 && ask.overflow_at(anchor, W) == 2);
+  drop(ask, Side::Ask, 9100);
+  CHECK(!ask.recenter(anchor, W, Side::Ask) && anchor == 9100 - 8 * 100 && ask.overflow_at(anchor, W) == 2 && ask.overflow(W) == 0);
+  put(ask, Side::Ask, 10001);
+  CHECK(!ask.recenter(anchor, W, Side::Ask) && ask.overflow_at(anchor, W) == 3);
 
-  put(10000);
-  CHECK(!ask.recenter(anchor, W, Side::Ask));  // first anchoring
-  CHECK_EQ(anchor, i64(10000 - 8 * 100));
-  put(15500);  // 55 ticks behind: tick 63, inside
-  put(15600);  // 56 ticks behind: tick 64, outside
-  CHECK(!ask.recenter(anchor, W, Side::Ask));
-  CHECK_EQ(ask.overflow_at(anchor, W), u64(1));
-  CHECK_EQ(ask.overflow(W), u64(0));  // the lower bound misses it
-
-  put(9100);  // best moves 9 ticks below the anchor's 8
-  CHECK(ask.recenter(anchor, W, Side::Ask));
-  CHECK_EQ(anchor, i64(9100 - 8 * 100));
-  CHECK_EQ(ask.overflow_at(anchor, W), u64(2));  // 15500 and 15600: window ends at 14600
-  drop(9100);  // best back at 10000, tick 17: inside, so the anchor stays
-  CHECK(!ask.recenter(anchor, W, Side::Ask));
-  CHECK_EQ(anchor, i64(9100 - 8 * 100));
-  CHECK_EQ(ask.overflow_at(anchor, W), u64(2));
-  CHECK_EQ(ask.overflow(W), u64(0));
-
-  put(10001);  // non-whole-cent behind best: overflow, and the anchor stays
-  CHECK(!ask.recenter(anchor, W, Side::Ask));
-  CHECK_EQ(ask.overflow_at(anchor, W), u64(3));
-
-  SideLevels bid;  // bid keys run the other way: a higher price is a smaller key
-  i64 bid_anchor = SideLevels::kUnanchored;
-  bid.insert(10000, key_of(Side::Bid, 10000));
-  CHECK(!bid.recenter(bid_anchor, W, Side::Bid));
-  bid.insert(10800, key_of(Side::Bid, 10800));  // 8 ticks better: tick 0, inside
-  CHECK(!bid.recenter(bid_anchor, W, Side::Bid));
-  bid.insert(10900, key_of(Side::Bid, 10900));  // 9 ticks better: outside
-  CHECK(bid.recenter(bid_anchor, W, Side::Bid));
-  CHECK_EQ(bid.overflow_at(bid_anchor, W), u64(0));
-}
-
-// A2 and A8 sample a price only once the book accepts its message, against
-// the side's best before it.
-void rejected_prices_are_not_samples() {
-  Feed only_rejected;
-  only_rejected.add(1, 1, Side::Ask, 0, 10000);  // zero quantity
-  const auto t = findings(only_rejected.run());
-  CHECK(row(t, "v0").verdict == Verdict::fail);
-  CHECK(row(t, "A2").verdict == Verdict::unmeasured);
-  CHECK(row(t, "A8").verdict == Verdict::unmeasured);
-
-  Feed feed;
-  feed.add(1, 1, Side::Ask, 100, 10000)  // empty side
-      .add(1, 2, Side::Ask, 0, 10100)    // zero quantity
-      .add(1, 3, Side::Ask, 0, 10050)    // zero quantity, sub-penny
-      .replace(1, 9, 10, 100, 10200)     // unknown ref
-      .replace(1, 1, 4, 100, 10300);     // accepted: 3 ticks behind the best before it, its own old order
-  const Facts f = feed.run();
-  CHECK_EQ(f.rejected, u64(3));
-  CHECK_EQ(f.priced, u64(2));
-  CHECK_EQ(f.priced_ge_dollar_whole, u64(2));
-  CHECK_EQ(f.dist_sub_penny, u64(0));
-  CHECK_EQ(f.dist_empty_side, u64(1));
-  CHECK_EQ(f.distance.count(), u64(1));
-  CHECK_EQ(f.distance.max(), u64(3));
-}
-
-// A partial cancel is a ring lookup but no removal: the ring gate has
-// evidence, SPEC A3's removal claim has none.
-void lookup_without_removal() {
-  Feed feed;
-  feed.add(1, 1, Side::Ask, 100, 10000).cancel(1, 1, 10);
-  const Facts f = feed.run();
-  CHECK_EQ(f.removal_issue_distance.count(), u64(0));
-  const auto t = findings(f);
-  CHECK(row(t, "A3").verdict == Verdict::unmeasured);
-  CHECK_EQ(number(row(t, "A3"), "a3.removal_k_99"), u64(0));
-  CHECK_EQ(number(row(t, "A3"), "a3.removal_k_999"), u64(0));
-  CHECK(row(t, "A3-ring").verdict == Verdict::pass);
-  CHECK_EQ(number(row(t, "A3-ring"), "a3.k_99"), u64(kRingMin));
-}
-
-// SPEC 5.4 recenters when the side's best leaves the window, and a
-// non-whole-cent best is the side's best too: the anchor moves so its tick
-// (the nearest whole-cent price at or better than it) sits at W/8.
-void sub_cent_best_recenters() {
-  constexpr u16 L = 1;
-  Feed feed;
-  feed.add(L, 1, Side::Ask, 100, 10000)  // anchor 9200: window [9200, 15600)
-      .add(L, 2, Side::Ask, 100, 15500)  // tick 63, inside
-      .add(L, 3, Side::Ask, 100, 9101);  // best below the anchor: tick 9100, anchor 8300
-  const Facts f = feed.run();
-  CHECK_EQ(f.policy_recenters[0], u64(1));
-  CHECK_EQ(f.policy_peak_overflow[0], u64(2));  // 9101 and 15500: window ends at 14700
-  CHECK_EQ(f.peak_overflow[0], u64(1));         // from 10000, only 9101 is out
-
-  constexpr u32 W = 64;
   SideLevels bid;
-  i64 anchor = SideLevels::kUnanchored;
-  bid.insert(10000, key_of(Side::Bid, 10000));
-  CHECK(!bid.recenter(anchor, W, Side::Bid));
-  bid.insert(10750, key_of(Side::Bid, 10750));  // tick 10800: 8 ticks better, inside
-  CHECK(!bid.recenter(anchor, W, Side::Bid));
-  bid.insert(10801, key_of(Side::Bid, 10801));  // tick 10900: outside
-  CHECK(bid.recenter(anchor, W, Side::Bid));
-  CHECK_EQ(anchor, i64(key_of(Side::Bid, 10900)) - 8 * 100);
-  CHECK_EQ(bid.overflow_at(anchor, W), u64(2));  // both non-whole-cent levels
+  i64 bid_anchor = SideLevels::kUnanchored;
+  put(bid, Side::Bid, 10000);
+  CHECK(!bid.recenter(bid_anchor, W, Side::Bid));
+  put(bid, Side::Bid, 10800);
+  CHECK(!bid.recenter(bid_anchor, W, Side::Bid));
+  put(bid, Side::Bid, 10900);
+  CHECK(bid.recenter(bid_anchor, W, Side::Bid) && bid.overflow_at(bid_anchor, W) == 0);
 
-  SideLevels ask;  // a side with only non-whole-cent levels anchors on its best's tick
-  i64 ask_anchor = SideLevels::kUnanchored;
-  ask.insert(5055, key_of(Side::Ask, 5055));
-  CHECK(!ask.recenter(ask_anchor, W, Side::Ask));
-  CHECK_EQ(ask_anchor, i64(5000 - 8 * 100));
+  // Sub-cent best recenters (end-to-end, Bid, sub-cent-only Ask, and UINT32_MAX Bid wrap).
+  const Facts sub_f = Feed{}.add(1, 1, Side::Ask, 100, 10000).add(1, 2, Side::Ask, 100, 15500).add(1, 3, Side::Ask, 100, 9101).run();
+  CHECK(sub_f.policy_recenters[0] == 1 && sub_f.policy_peak_overflow[0] == 2 && sub_f.peak_overflow[0] == 1);
 
-  SideLevels top;  // a bid's tick rounds up past UINT32_MAX without wrapping
-  i64 top_anchor = SideLevels::kUnanchored;
-  top.insert(4294967295u, key_of(Side::Bid, 4294967295u));
-  CHECK(!top.recenter(top_anchor, W, Side::Bid));
-  CHECK_EQ(top_anchor, i64(-5 - 8 * 100));
-  top.insert(4294967200u, key_of(Side::Bid, 4294967200u));
-  CHECK(!top.recenter(top_anchor, W, Side::Bid));
-  CHECK_EQ(top.overflow_at(top_anchor, W), u64(1));
+  SideLevels sbid;
+  i64 sa = SideLevels::kUnanchored;
+  put(sbid, Side::Bid, 10000);
+  CHECK(!sbid.recenter(sa, W, Side::Bid));
+  put(sbid, Side::Bid, 10750);
+  CHECK(!sbid.recenter(sa, W, Side::Bid));
+  put(sbid, Side::Bid, 10801);
+  CHECK(sbid.recenter(sa, W, Side::Bid) && sa == i64(key_of(Side::Bid, 10900)) - 8 * 100 && sbid.overflow_at(sa, W) == 2);
+
+  SideLevels sask;
+  i64 saska = SideLevels::kUnanchored;
+  put(sask, Side::Ask, 5055);
+  CHECK(!sask.recenter(saska, W, Side::Ask) && saska == 5000 - 8 * 100);
+
+  SideLevels top;
+  i64 topa = SideLevels::kUnanchored;
+  put(top, Side::Bid, ~u32(0));
+  CHECK(!top.recenter(topa, W, Side::Bid) && topa == -5 - 8 * 100);
+  put(top, Side::Bid, ~u32(0) - 95);
+  CHECK(!top.recenter(topa, W, Side::Bid) && top.overflow_at(topa, W) == 1);
 }
 
-// A feed whose only book message is rejected observes no assumption.
-void rejected_only() {
-  Feed feed;
-  feed.sys('Q').state(1, 'T').del(1, 7);
-  const Facts f = feed.run();
-  CHECK_EQ(f.rejected, u64(1));
-  CHECK_EQ(f.live_lookups, u64(0));
-  const auto t = findings(f);
-  CHECK(row(t, "frames").verdict == Verdict::pass);
-  CHECK(row(t, "v0").verdict == Verdict::fail);
-  for (const char* id : {"A1", "A2", "A3", "A3-ring", "A4", "A5", "A6", "A7", "A8", "A9", "shares"})
-    CHECK(row(t, id).verdict == Verdict::unmeasured);
-}
+void edge_cases_and_verdicts() {
+  // Rejected prices are not A2/A8 samples; accepted replace uses pre-message best.
+  {
+    const auto t = findings(Feed{}.add(1, 1, Side::Ask, 0, 10000).run());
+    CHECK(row(t, "v0").verdict == Verdict::fail && row(t, "A2").verdict == Verdict::unmeasured &&
+          row(t, "A8").verdict == Verdict::unmeasured);
 
-// A9 passes only a replay that ran: counters read, the whole input decoded,
-// no book message rejected, at least one frame.
-void residency_verdicts() {
-  auto a9 = [](Residency r) {
-    Facts f;
-    f.residency = r;
-    return row(findings(f), "A9").verdict;
+    const Facts f = Feed{}.add(1, 1, Side::Ask, 100, 10000).add(1, 2, Side::Ask, 0, 10100)
+                          .add(1, 3, Side::Ask, 0, 10050).replace(1, 9, 10, 100, 10200)
+                          .replace(1, 1, 4, 100, 10300).run();
+    CHECK(f.rejected == 3 && f.priced == 2 && f.priced_ge_dollar_whole == 2 && f.dist_sub_penny == 0 &&
+          f.dist_empty_side == 1 && f.distance.count() == 1 && f.distance.max() == 3);
+  }
+
+  // Partial cancel observes A3-ring but not A3's removal claim.
+  {
+    const Facts f = Feed{}.add(1, 1, Side::Ask, 100, 10000).cancel(1, 1, 10).run();
+    CHECK_EQ(f.removal_issue_distance.count(), u64(0));
+    const auto t = findings(f);
+    CHECK(row(t, "A3").verdict == Verdict::unmeasured && number(row(t, "A3"), "a3.removal_k_99") == 0 &&
+          number(row(t, "A3"), "a3.removal_k_999") == 0);
+    CHECK(row(t, "A3-ring").verdict == Verdict::pass && number(row(t, "A3-ring"), "a3.k_99") == kRingMin);
+  }
+
+  // A feed whose only book message is rejected observes no assumption.
+  {
+    const Facts f = Feed{}.sys('Q').state(1, 'T').del(1, 7).run();
+    CHECK(f.rejected == 1 && f.live_lookups == 0);
+    const auto t = findings(f);
+    CHECK(row(t, "frames").verdict == Verdict::pass && row(t, "v0").verdict == Verdict::fail);
+    for (const char* id : {"A1", "A2", "A3", "A3-ring", "A4", "A5", "A6", "A7", "A8", "A9", "shares"})
+      CHECK(row(t, id).verdict == Verdict::unmeasured);
+  }
+
+  // A9 verdict table.
+  struct Case {
+    u64 frames, rejected, pageins;
+    bool complete, counters_ok;
+    Verdict want;
   };
-  Residency clean;
-  clean.frames = 10;
-  clean.complete = true;
-  CHECK(a9(clean) == Verdict::pass);
-  Residency zero_length = clean;  // a two-byte zero-length frame: nothing replayed
-  zero_length.frames = 0;
-  zero_length.complete = false;
-  CHECK(a9(zero_length) == Verdict::fail);
-  Residency rejected = clean;
-  rejected.rejected = 1;
-  CHECK(a9(rejected) == Verdict::fail);
-  Residency empty = clean;
-  empty.frames = 0;
-  CHECK(a9(empty) == Verdict::unmeasured);
-  Residency unread = clean;
-  unread.counters_ok = false;
-  CHECK(a9(unread) == Verdict::unmeasured);
-  Residency faulted = clean;
-  faulted.replay.pageins = 1;
-  CHECK(a9(faulted) == Verdict::fail);
+  for (const Case& c : std::initializer_list<Case>{
+           {10, 0, 0, true, true, Verdict::pass},
+           {0, 0, 0, false, true, Verdict::fail},
+           {10, 1, 0, true, true, Verdict::fail},
+           {0, 0, 0, true, true, Verdict::unmeasured},
+           {10, 0, 0, true, false, Verdict::unmeasured},
+           {10, 0, 1, true, true, Verdict::fail},
+       }) {
+    Facts f;
+    Residency r;
+    r.frames = c.frames;
+    r.rejected = c.rejected;
+    r.replay.pageins = c.pageins;
+    r.complete = c.complete;
+    r.counters_ok = c.counters_ok;
+    f.residency = r;
+    CHECK(row(findings(f), "A9").verdict == c.want);
+  }
 }
 
 }  // namespace
@@ -441,11 +309,6 @@ int main() {
   clean_day();
   older_ref_keeps_priority();
   broken_day();
-  histogram_bounds();
-  residency_verdicts();
-  anchor_policy_at_w64();
-  sub_cent_best_recenters();
-  lookup_without_removal();
-  rejected_prices_are_not_samples();
-  rejected_only();
+  units_and_anchor_policy();
+  edge_cases_and_verdicts();
 }

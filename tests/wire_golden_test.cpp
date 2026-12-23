@@ -1,12 +1,13 @@
-// Golden frames for all 23 ITCH 5.0 messages. Offsets and lengths are restated
-// here by hand from the spec PDF (rev. Apr 28 2023), independently of wire.hpp.
+// Golden frames for all 23 ITCH 5.0 messages, restated by hand from rev. Apr 28 2023.
 #include "check.hpp"
 
 #include <collimate/wire.hpp>
 
-#include <bit>
+#include <algorithm>
+#include <format>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 using namespace collimate;
@@ -15,18 +16,15 @@ using namespace collimate::wire;
 namespace {
 
 using Buf = std::vector<std::byte>;
+using SV = std::string_view;
 
 struct Frame {
   Buf b;
   Frame(char tag, u16 len) : b(2u + len) {
     num(-2, len);
     b[2] = std::byte(tag);
-    // Header fields differ per tag; the timestamp's top byte and the tracking
-    // number are nonzero so a wrong mask or offset shows.
-    num(1, u16(0x1100 | tag));
-    num(3, u16(0x2200 | tag));
-    num(5, u16(0xF0E1));
-    num(7, u32(0xD2C3B400u | u32(tag)));
+    // Nonzero tracking and top timestamp byte expose mask/offset bugs.
+    num(1, u16(0x1100 | tag)).num(3, u16(0x2200 | tag)).num(5, u16(0xF0E1)).num(7, u32(0xD2C3B400u | u32(tag)));
   }
   template <class T>
   Frame& num(int off, T v) {
@@ -34,23 +32,12 @@ struct Frame {
       b[std::size_t(off + 2) + i] = std::byte(u8(v >> (8 * (sizeof(T) - 1 - i))));
     return *this;
   }
-  Frame& ch(int off, char c) {
-    b[std::size_t(off + 2)] = std::byte(c);
-    return *this;
-  }
-  Frame& tx(int off, std::string_view s) {
+  Frame& ch(int off, char c) { return b[std::size_t(off + 2)] = std::byte(c), *this; }
+  Frame& tx(int off, SV s) {
     for (std::size_t i = 0; i < s.size(); ++i) b[std::size_t(off + 2) + i] = std::byte(s[i]);
     return *this;
   }
 };
-
-template <class M>
-void check_header(const M& m) {
-  constexpr auto t = u8(M::tag);
-  CHECK_EQ(m.locate(), u16(0x1100 | t));
-  CHECK_EQ(m.tracking(), u16(0x2200 | t));
-  CHECK_EQ(m.timestamp(), 0xF0E1'D2C3'B400ULL | t);
-}
 
 std::vector<Frame> golden() {
   using F = Frame;
@@ -95,248 +82,187 @@ std::vector<Frame> golden() {
 
 void check(const SystemEvent& m) { CHECK_EQ(m.event_code(), 'O'); }
 void check(const StockDirectory& m) {
-  CHECK(m.stock() == "AAPL    ");
-  CHECK_EQ(m.market_category(), 'Q');
-  CHECK_EQ(m.financial_status(), 'N');
-  CHECK_EQ(m.round_lot_size(), 0x01020304u);
-  CHECK_EQ(m.round_lots_only(), 'Y');
-  CHECK_EQ(m.issue_classification(), 'C');
-  CHECK(m.issue_subtype() == "Z1");
-  CHECK_EQ(m.authenticity(), 'P');
-  CHECK_EQ(m.short_sale_threshold(), 'N');
-  CHECK_EQ(m.ipo_flag(), ' ');
-  CHECK_EQ(m.luld_tier(), '1');
-  CHECK_EQ(m.etp_flag(), 'Y');
-  CHECK_EQ(m.etp_leverage_factor(), 0x05060708u);
-  CHECK_EQ(m.inverse_indicator(), 'N');
+  CHECK(std::tuple(m.stock(), m.market_category(), m.financial_status(), m.round_lot_size(), m.round_lots_only(),
+                   m.issue_classification(), m.issue_subtype(), m.authenticity(), m.short_sale_threshold(), m.ipo_flag(),
+                   m.luld_tier(), m.etp_flag(), m.etp_leverage_factor(), m.inverse_indicator()) ==
+        std::tuple(SV("AAPL    "), 'Q', 'N', 0x01020304u, 'Y', 'C', SV("Z1"), 'P', 'N', ' ', '1', 'Y', 0x05060708u, 'N'));
 }
 void check(const TradingAction& m) {
-  CHECK(m.stock() == "MSFT    ");
-  CHECK_EQ(m.trading_state(), 'T');
-  CHECK_EQ(m.reserved(), ' ');
-  CHECK(m.reason() == "IPO1");
+  CHECK(std::tuple(m.stock(), m.trading_state(), m.reserved(), m.reason()) == std::tuple(SV("MSFT    "), 'T', ' ', SV("IPO1")));
 }
-void check(const RegSho& m) {
-  CHECK(m.stock() == "SPY     ");
-  CHECK_EQ(m.action(), '1');
-}
+void check(const RegSho& m) { CHECK(std::tuple(m.stock(), m.action()) == std::tuple(SV("SPY     "), '1')); }
 void check(const ParticipantPosition& m) {
-  CHECK(m.mpid() == "GSCO");
-  CHECK(m.stock() == "QQQ     ");
-  CHECK_EQ(m.primary_market_maker(), 'Y');
-  CHECK_EQ(m.market_maker_mode(), 'N');
-  CHECK_EQ(m.participant_state(), 'A');
+  CHECK(std::tuple(m.mpid(), m.stock(), m.primary_market_maker(), m.market_maker_mode(), m.participant_state()) ==
+        std::tuple(SV("GSCO"), SV("QQQ     "), 'Y', 'N', 'A'));
 }
 void check(const MwcbDecline& m) {
-  CHECK_EQ(m.level1(), 0x0102030405060708ULL);
-  CHECK_EQ(m.level2(), 0x1112131415161718ULL);
-  CHECK_EQ(m.level3(), 0x2122232425262728ULL);
+  CHECK(std::tuple(m.level1(), m.level2(), m.level3()) ==
+        std::tuple(0x0102030405060708ULL, 0x1112131415161718ULL, 0x2122232425262728ULL));
 }
 void check(const MwcbStatus& m) { CHECK_EQ(m.breached_level(), '2'); }
 void check(const IpoQuotingPeriod& m) {
-  CHECK(m.stock() == "NEWCO   ");
-  CHECK_EQ(m.release_time(), 34200u);
-  CHECK_EQ(m.release_qualifier(), 'A');
-  CHECK_EQ(m.price(), 0x00BC614Eu);
+  CHECK(std::tuple(m.stock(), m.release_time(), m.release_qualifier(), m.price()) ==
+        std::tuple(SV("NEWCO   "), 34200u, 'A', 0x00BC614Eu));
 }
 void check(const LuldCollar& m) {
-  CHECK(m.stock() == "TSLA    ");
-  CHECK_EQ(m.reference_price(), 0x31323334u);
-  CHECK_EQ(m.upper_price(), 0x41424344u);
-  CHECK_EQ(m.lower_price(), 0x51525354u);
-  CHECK_EQ(m.extension(), 0x61626364u);
+  CHECK(std::tuple(m.stock(), m.reference_price(), m.upper_price(), m.lower_price(), m.extension()) ==
+        std::tuple(SV("TSLA    "), 0x31323334u, 0x41424344u, 0x51525354u, 0x61626364u));
 }
 void check(const OperationalHalt& m) {
-  CHECK(m.stock() == "IBM     ");
-  CHECK_EQ(m.market_code(), 'Q');
-  CHECK_EQ(m.halt_action(), 'H');
+  CHECK(std::tuple(m.stock(), m.market_code(), m.halt_action()) == std::tuple(SV("IBM     "), 'Q', 'H'));
 }
 void check(const AddOrder& m) {
-  CHECK_EQ(m.ref(), 0xA1A2A3A4A5A6A7A8ULL);
-  CHECK(m.side() == Side::Ask);
-  CHECK_EQ(m.shares(), 0xB1B2B3B4u);
-  CHECK(m.stock() == "AMD     ");
-  CHECK_EQ(m.price(), 0xC1C2C3C4u);
+  CHECK(std::tuple(m.ref(), m.side(), m.shares(), m.stock(), m.price()) ==
+        std::tuple(0xA1A2A3A4A5A6A7A8ULL, Side::Ask, 0xB1B2B3B4u, SV("AMD     "), 0xC1C2C3C4u));
 }
 void check(const AddOrderMpid& m) {
-  CHECK_EQ(m.ref(), 0xD1D2D3D4D5D6D7D8ULL);
-  CHECK(m.side() == Side::Bid);
-  CHECK_EQ(m.shares(), 0xE1E2E3E4u);
-  CHECK(m.stock() == "INTC    ");
-  CHECK_EQ(m.price(), 0x71727374u);
-  CHECK(m.attribution() == "NITE");
+  CHECK(std::tuple(m.ref(), m.side(), m.shares(), m.stock(), m.price(), m.attribution()) ==
+        std::tuple(0xD1D2D3D4D5D6D7D8ULL, Side::Bid, 0xE1E2E3E4u, SV("INTC    "), 0x71727374u, SV("NITE")));
 }
 void check(const OrderExecuted& m) {
-  CHECK_EQ(m.ref(), 0x0A0B0C0D0E0F1011ULL);
-  CHECK_EQ(m.shares(), 0x12131415u);
-  CHECK_EQ(m.match(), 0x161718191A1B1C1DULL);
+  CHECK(std::tuple(m.ref(), m.shares(), m.match()) ==
+        std::tuple(0x0A0B0C0D0E0F1011ULL, 0x12131415u, 0x161718191A1B1C1DULL));
 }
 void check(const OrderExecutedPrice& m) {
-  CHECK_EQ(m.ref(), 0x2A2B2C2D2E2F3031ULL);
-  CHECK_EQ(m.shares(), 0x32333435u);
-  CHECK_EQ(m.match(), 0x363738393A3B3C3DULL);
-  CHECK(!m.printable());
-  CHECK_EQ(m.price(), 0x3E3F4041u);
+  CHECK(std::tuple(m.ref(), m.shares(), m.match(), m.printable(), m.price()) ==
+        std::tuple(0x2A2B2C2D2E2F3031ULL, 0x32333435u, 0x363738393A3B3C3DULL, false, 0x3E3F4041u));
 }
 void check(const OrderCancel& m) {
-  CHECK_EQ(m.ref(), 0x4A4B4C4D4E4F5051ULL);
-  CHECK_EQ(m.shares(), 0x52535455u);
+  CHECK(std::tuple(m.ref(), m.shares()) == std::tuple(0x4A4B4C4D4E4F5051ULL, 0x52535455u));
 }
 void check(const OrderDelete& m) { CHECK_EQ(m.ref(), 0x5A5B5C5D5E5F6061ULL); }
 void check(const OrderReplace& m) {
-  CHECK_EQ(m.ref(), 0x6A6B6C6D6E6F7071ULL);
-  CHECK_EQ(m.new_ref(), 0x7273747576777879ULL);
-  CHECK_EQ(m.shares(), 0x7A7B7C7Du);
-  CHECK_EQ(m.price(), 0x7E7F8081u);
+  CHECK(std::tuple(m.ref(), m.new_ref(), m.shares(), m.price()) ==
+        std::tuple(0x6A6B6C6D6E6F7071ULL, 0x7273747576777879ULL, 0x7A7B7C7Du, 0x7E7F8081u));
 }
 void check(const Trade& m) {
-  CHECK_EQ(m.ref(), 0x8A8B8C8D8E8F9091ULL);
-  CHECK(m.side() == Side::Bid);
-  CHECK_EQ(m.shares(), 0x92939495u);
-  CHECK(m.stock() == "NVDA    ");
-  CHECK_EQ(m.price(), 0x96979899u);
-  CHECK_EQ(m.match(), 0x9A9B9C9D9E9FA0A1ULL);
+  CHECK(std::tuple(m.ref(), m.side(), m.shares(), m.stock(), m.price(), m.match()) ==
+        std::tuple(0x8A8B8C8D8E8F9091ULL, Side::Bid, 0x92939495u, SV("NVDA    "), 0x96979899u, 0x9A9B9C9D9E9FA0A1ULL));
 }
 void check(const CrossTrade& m) {
-  CHECK_EQ(m.shares(), 0xAAABACADAEAFB0B1ULL);
-  CHECK(m.stock() == "ZVZZT   ");
-  CHECK_EQ(m.price(), 0xB2B3B4B5u);
-  CHECK_EQ(m.match(), 0xB6B7B8B9BABBBCBDULL);
-  CHECK_EQ(m.cross_type(), 'O');
+  CHECK(std::tuple(m.shares(), m.stock(), m.price(), m.match(), m.cross_type()) ==
+        std::tuple(0xAAABACADAEAFB0B1ULL, SV("ZVZZT   "), 0xB2B3B4B5u, 0xB6B7B8B9BABBBCBDULL, 'O'));
 }
 void check(const BrokenTrade& m) { CHECK_EQ(m.match(), 0xCACBCCCDCECFD0D1ULL); }
 void check(const Noii& m) {
-  CHECK_EQ(m.paired_shares(), 0xDADBDCDDDEDFE0E1ULL);
-  CHECK_EQ(m.imbalance_shares(), 0xE2E3E4E5E6E7E8E9ULL);
-  CHECK_EQ(m.imbalance_direction(), 'S');
-  CHECK(m.stock() == "GOOG    ");
-  CHECK_EQ(m.far_price(), 0xEAEBECEDu);
-  CHECK_EQ(m.near_price(), 0xEEEFF0F1u);
-  CHECK_EQ(m.reference_price(), 0xF2F3F4F5u);
-  CHECK_EQ(m.cross_type(), 'C');
-  CHECK_EQ(m.price_variation(), 'L');
+  CHECK(std::tuple(m.paired_shares(), m.imbalance_shares(), m.imbalance_direction(), m.stock(), m.far_price(),
+                   m.near_price(), m.reference_price(), m.cross_type(), m.price_variation()) ==
+        std::tuple(0xDADBDCDDDEDFE0E1ULL, 0xE2E3E4E5E6E7E8E9ULL, 'S', SV("GOOG    "), 0xEAEBECEDu, 0xEEEFF0F1u,
+                   0xF2F3F4F5u, 'C', 'L'));
 }
-void check(const RetailInterest& m) {
-  CHECK(m.stock() == "XOM     ");
-  CHECK_EQ(m.interest_flag(), 'A');
-}
+void check(const RetailInterest& m) { CHECK(std::tuple(m.stock(), m.interest_flag()) == std::tuple(SV("XOM     "), 'A')); }
 void check(const DirectListing& m) {
-  CHECK(m.stock() == "DLCR    ");
-  CHECK_EQ(m.open_eligibility(), 'Y');
-  CHECK_EQ(m.min_price(), 0x01010101u);
-  CHECK_EQ(m.max_price(), 0x02020202u);
-  CHECK_EQ(m.near_price(), 0x03030303u);
-  CHECK_EQ(m.near_time(), 0x0404040404040404ULL);
-  CHECK_EQ(m.lower_collar(), 0x05050505u);
-  CHECK_EQ(m.upper_collar(), 0x06060606u);
+  CHECK(std::tuple(m.stock(), m.open_eligibility(), m.min_price(), m.max_price(), m.near_price(), m.near_time(),
+                   m.lower_collar(), m.upper_collar()) ==
+        std::tuple(SV("DLCR    "), 'Y', 0x01010101u, 0x02020202u, 0x03030303u, 0x0404040404040404ULL, 0x05050505u,
+                   0x06060606u));
 }
 
-Buf join(std::initializer_list<const Buf*> parts) {
-  Buf out;
-  for (const Buf* p : parts) out.insert(out.end(), p->begin(), p->end());
+Buf after_lead(const Buf& tail) {
+  static const Buf lead = golden()[0].b;  // 14-byte S frame -> tail is frame 1 at offset 14
+  Buf out = lead;
+  out.insert(out.end(), tail.begin(), tail.end());
   return out;
+}
+
+Buf all_golden(const std::vector<Frame>& frames) {
+  Buf stream;
+  for (const Frame& f : frames) stream.insert(stream.end(), f.b.begin(), f.b.end());
+  return stream;
 }
 
 const auto accept_all = [](const auto&) { return true; };
 
-Result scan_all(const Buf& b) { return scan(Bytes(b), accept_all); }
+void check_err(const Result& r, Error want) { CHECK(!r && r.error() == want); }
 
-void check_error(const Result& r, Error want) {
-  CHECK(!r.has_value());
-  const Error& e = r.error();
-  CHECK_EQ(u8(e.fault), u8(want.fault));
-  CHECK_EQ(e.frame, want.frame);
-  CHECK_EQ(e.offset, want.offset);
-  CHECK(e.length == want.length);
-  CHECK(e.tag == want.tag);
+struct RecordingBook {
+  std::vector<std::string> calls;
+  char fail_on = 0;
+  bool log(std::string s) { return calls.push_back(std::move(s)), calls.back()[0] != fail_on; }
+  bool add(u16 loc, u64 ref, Side s, u32 qty, u32 px) {
+    return log(std::format("add {:#x} {:#x} {} {:#x} {:#x}", loc, ref, u8(s), qty, px));
+  }
+  bool exec(u16 loc, u64 ref, u32 n, u64 match) {
+    return log(std::format("exec {:#x} {:#x} {:#x} {:#x}", loc, ref, n, match));
+  }
+  bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) {
+    return log(std::format("exec_px {:#x} {:#x} {:#x} {:#x} {:#x} {}", loc, ref, n, match, px, printable));
+  }
+  bool cancel(u16 loc, u64 ref, u32 n) { return log(std::format("cancel {:#x} {:#x} {:#x}", loc, ref, n)); }
+  bool del(u16 loc, u64 ref) { return log(std::format("del {:#x} {:#x}", loc, ref)); }
+  bool replace(u16 loc, u64 old_ref, u64 new_ref, u32 qty, u32 px) {
+    return log(std::format("replace {:#x} {:#x} {:#x} {:#x} {:#x}", loc, old_ref, new_ref, qty, px));
+  }
+};
+static_assert(Book<RecordingBook>);
+
+void typed_byte_is_rejected(const std::vector<Frame>& frames, char tag, int at, Fault fault, SV valid) {
+  const auto it = std::ranges::find_if(frames, [&](const Frame& f) { return char(f.b[2]) == tag; });
+  CHECK(it != frames.end());
+  for (unsigned v = 0; v < 256; ++v) {
+    Frame f = *it;
+    f.ch(at, char(v));
+    bool matched = false;
+    const Result r = scan(Bytes(after_lead(f.b)), [&]<class M>(const M& m) {
+      if constexpr (M::side_at != 0)
+        if (M::tag == tag) matched = (m.side() == (v == 'S' ? Side::Ask : Side::Bid));
+      if constexpr (M::printable_at != 0)
+        if (M::tag == tag) matched = (m.printable() == (v == 'Y'));
+      return true;
+    });
+    if (valid.find(char(v)) != SV::npos) {
+      CHECK(r.has_value() && matched);
+    } else {
+      check_err(r, {fault, 1, 14, u16(f.b.size() - 2), u8(tag)});
+    }
+  }
 }
 
-bool registered(u8 tag) {
-  for (const Spec& s : specs)
-    if (u8(s.tag) == tag) return true;
-  return false;
-}
+}  // namespace
 
-void every_field_of_every_type() {
+int main() {
   const auto frames = golden();
+  const Buf stream = all_golden(frames);
   CHECK_EQ(frames.size(), specs.size());
-  Buf stream;
-  for (const Frame& f : frames) stream.insert(stream.end(), f.b.begin(), f.b.end());
 
-  std::string seen;
-  const Result r = scan(Bytes(stream), [&]<class M>(const M& m) {
-    check_header(m);
-    check(m);
-    seen += M::tag;
-    return true;
-  });
-  CHECK(r.has_value());
-  CHECK_EQ(*r, frames.size());
-  CHECK(seen == "SRHYLVWKJhAFECXDUPQBINO");
-}
-
-void registry_is_the_23_spec_types() {
+  // Registry matches the 23 golden frames in spec order.
   std::string tags;
   for (const Spec& s : specs) {
     CHECK(tags.find(s.tag) == std::string::npos);
     tags += s.tag;
   }
   CHECK(tags == "SRHYLVWKJhAFECXDUPQBINO");
-  for (const Frame& f : golden()) {
-    bool found = false;
-    for (const Spec& s : specs) found = found || (s.tag == char(f.b[2]) && s.length == f.b.size() - 2);
-    CHECK(found);
-  }
-}
+  for (std::size_t i = 0; i < frames.size(); ++i)
+    CHECK(specs[i].tag == char(frames[i].b[2]) && specs[i].length == frames[i].b.size() - 2);
 
-void empty_input_is_zero_frames() {
-  const Buf none;
-  const Result r = scan_all(none);
-  CHECK(r.has_value());
-  CHECK_EQ(*r, 0u);
-}
+  // Every field of every type decodes identically to the hand-built golden values.
+  std::string seen;
+  const Result all = scan(Bytes(stream), [&]<class M>(const M& m) {
+    constexpr auto t = u8(M::tag);
+    CHECK(std::tuple(m.locate(), m.tracking(), m.timestamp()) ==
+          std::tuple(u16(0x1100 | t), u16(0x2200 | t), 0xF0E1'D2C3'B400ULL | t));
+    check(m);
+    seen += M::tag;
+    return true;
+  });
+  CHECK(all.has_value() && *all == frames.size() && seen == tags);
 
-// Every failing frame below follows one valid 14-byte S frame, so it is
-// frame 1 at offset 14.
-const Buf& lead() {
-  static const Buf b = golden()[0].b;
-  return b;
-}
+  // Empty input and zero-length frame.
+  CHECK(scan(Bytes{}, accept_all) == Result{0u});
+  check_err(scan(Bytes(after_lead({std::byte{0}, std::byte{0}})), accept_all), {Fault::zero_length, 1, 14, 0, {}});
 
-void zero_length() {
-  const Buf z{std::byte{0}, std::byte{0}};
-  check_error(scan_all(join({&lead(), &z})), {Fault::zero_length, 1, 14, 0, {}});
-}
-
-void truncation_at_every_byte() {
-  for (const Frame& f : golden()) {
+  // Truncation at every byte of every frame.
+  for (const Frame& f : frames) {
     const u16 len = u16(f.b.size() - 2);
     for (std::size_t k = 1; k < f.b.size(); ++k) {
-      const Buf cut(f.b.begin(), f.b.begin() + std::ptrdiff_t(k));
       Error want{Fault::truncated, 1, 14, {}, {}};
       if (k >= 2) want.length = len;
       if (k >= 3) want.tag = u8(f.b[2]);
-      check_error(scan_all(join({&lead(), &cut})), want);
+      check_err(scan(Bytes(after_lead(Buf(f.b.begin(), f.b.begin() + std::ptrdiff_t(k)))), accept_all), want);
     }
   }
-}
 
-void plus_minus_one_length() {
-  for (const Frame& f : golden()) {
-    const u16 len = u16(f.b.size() - 2);
-    const u8 tag = u8(f.b[2]);
-    Frame longer = f;
-    longer.num(-2, u16(len + 1));
-    longer.b.push_back(std::byte{0});
-    check_error(scan_all(join({&lead(), &longer.b})), {Fault::bad_length, 1, 14, u16(len + 1), tag});
-    Frame shorter = f;
-    shorter.num(-2, u16(len - 1));
-    shorter.b.pop_back();
-    check_error(scan_all(join({&lead(), &shorter.b})), {Fault::bad_length, 1, 14, u16(len - 1), tag});
-  }
-}
-
-void every_other_length_of_a_known_tag() {
+  // Every wrong length 1..64 (including +/-1) of every known tag.
   for (const Spec& s : specs) {
     for (u16 len = 1; len <= 64; ++len) {
       if (len == s.length) continue;
@@ -344,159 +270,58 @@ void every_other_length_of_a_known_tag() {
       b[0] = std::byte(len >> 8);
       b[1] = std::byte(len & 0xff);
       b[2] = std::byte(s.tag);
-      check_error(scan_all(join({&lead(), &b})), {Fault::bad_length, 1, 14, len, u8(s.tag)});
+      check_err(scan(Bytes(after_lead(b)), accept_all), {Fault::bad_length, 1, 14, len, u8(s.tag)});
     }
   }
-}
 
-void unknown_tags() {
+  // All 233 unknown tags.
   int unknown = 0;
   for (unsigned t = 0; t < 256; ++t) {
-    if (registered(u8(t))) continue;
+    if (std::ranges::any_of(specs, [&](const Spec& s) { return u8(s.tag) == t; })) continue;
     ++unknown;
-    const Buf b{std::byte{0}, std::byte{5}, std::byte(t), std::byte{}, std::byte{}, std::byte{}, std::byte{}};
-    check_error(scan_all(join({&lead(), &b})), {Fault::unknown_tag, 1, 14, 5, u8(t)});
+    const Buf b{std::byte{0}, std::byte{5}, std::byte(t), {}, {}, {}, {}};
+    check_err(scan(Bytes(after_lead(b)), accept_all), {Fault::unknown_tag, 1, 14, 5, u8(t)});
   }
   CHECK_EQ(unknown, 256 - 23);
-}
 
-void typed_byte_is_rejected(char tag, int at, Fault fault, std::string_view valid) {
-  for (const Frame& golden_frame : golden()) {
-    if (char(golden_frame.b[2]) != tag) continue;
-    for (unsigned v = 0; v < 256; ++v) {
-      Frame f = golden_frame;
-      f.ch(at, char(v));
-      const Result r = scan_all(join({&lead(), &f.b}));
-      if (valid.find(char(v)) != std::string_view::npos) {
-        CHECK(r.has_value());
-      } else {
-        check_error(r, {fault, 1, 14, u16(f.b.size() - 2), u8(tag)});
-      }
-    }
-    return;
-  }
-  CHECK(false);
-}
+  // Side and printable bytes across all 256 values.
+  typed_byte_is_rejected(frames, 'A', 19, Fault::bad_side, "BS");
+  typed_byte_is_rejected(frames, 'F', 19, Fault::bad_side, "BS");
+  typed_byte_is_rejected(frames, 'P', 19, Fault::bad_side, "BS");
+  typed_byte_is_rejected(frames, 'C', 31, Fault::bad_printable, "YN");
 
-void bad_side_and_printable_bytes() {
-  typed_byte_is_rejected('A', 19, Fault::bad_side, "BS");
-  typed_byte_is_rejected('F', 19, Fault::bad_side, "BS");
-  typed_byte_is_rejected('P', 19, Fault::bad_side, "BS");
-  typed_byte_is_rejected('C', 31, Fault::bad_printable, "YN");
-}
-
-void consumer_rejection_reports_its_frame() {
-  const auto frames = golden();
-  Buf stream;
-  for (const Frame& f : frames) stream.insert(stream.end(), f.b.begin(), f.b.end());
-  u64 offset_of_e = 0;
-  u64 ordinal_of_e = 0;
+  // Consumer rejection reports the offending frame.
+  u64 off_e = 0, ord_e = 0;
   for (const Frame& f : frames) {
     if (char(f.b[2]) == 'E') break;
-    offset_of_e += f.b.size();
-    ++ordinal_of_e;
+    off_e += f.b.size();
+    ++ord_e;
   }
   int calls = 0;
-  const Result r = scan(Bytes(stream), [&]<class M>(const M&) {
-    ++calls;
-    return M::tag != 'E';
-  });
-  check_error(r, {Fault::rejected, ordinal_of_e, offset_of_e, 31, u8('E')});
-  CHECK_EQ(calls, int(ordinal_of_e) + 1);
-}
+  check_err(scan(Bytes(stream), [&]<class M>(const M&) { return ++calls, M::tag != 'E'; }),
+            {Fault::rejected, ord_e, off_e, 31, u8('E')});
+  CHECK_EQ(calls, int(ord_e) + 1);
 
-struct Call {
-  std::string op;
-  u16 loc;
-  u64 a, b;
-  u32 n, px;
-  Side side;
-  bool printable;
-  bool operator==(const Call&) const = default;
-};
-
-struct RecordingBook {
-  std::vector<Call> calls;
-  char fail_on = 0;
-  bool log(Call c) {
-    calls.push_back(c);
-    return c.op[0] != fail_on;
-  }
-  bool add(u16 loc, u64 ref, Side s, u32 qty, u32 px) { return log({"add", loc, ref, 0, qty, px, s, false}); }
-  bool exec(u16 loc, u64 ref, u32 n, u64 match) { return log({"exec", loc, ref, match, n, 0, Side::Bid, false}); }
-  bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) {
-    return log({"exec_px", loc, ref, match, n, px, Side::Bid, printable});
-  }
-  bool cancel(u16 loc, u64 ref, u32 n) { return log({"cancel", loc, ref, 0, n, 0, Side::Bid, false}); }
-  bool del(u16 loc, u64 ref) { return log({"del", loc, ref, 0, 0, 0, Side::Bid, false}); }
-  bool replace(u16 loc, u64 old_ref, u64 new_ref, u32 qty, u32 px) {
-    return log({"replace", loc, old_ref, new_ref, qty, px, Side::Bid, false});
-  }
-};
-static_assert(Book<RecordingBook>);
-
-void book_projection() {
-  Buf stream;
-  for (const Frame& f : golden()) stream.insert(stream.end(), f.b.begin(), f.b.end());
+  // Book projection and rejection propagation.
   RecordingBook book;
   std::string audited;
-  auto audit = [&]<class M>(const M&) {
-    audited += M::tag;
-    return true;
-  };
-  const Result r = scan(Bytes(stream), book_consumer(book, audit));
-  CHECK(r.has_value());
+  auto audit = [&]<class M>(const M&) { return audited += M::tag, true; };
+  CHECK(scan(Bytes(stream), book_consumer(book, audit)).has_value());
   CHECK(audited == "SRHYLVWKJhPQBINO");
-  const auto loc = [](char t) { return u16(0x1100 | u8(t)); };
-  const std::vector<Call> want{
-      {"add", loc('A'), 0xA1A2A3A4A5A6A7A8ULL, 0, 0xB1B2B3B4u, 0xC1C2C3C4u, Side::Ask, false},
-      {"add", loc('F'), 0xD1D2D3D4D5D6D7D8ULL, 0, 0xE1E2E3E4u, 0x71727374u, Side::Bid, false},
-      {"exec", loc('E'), 0x0A0B0C0D0E0F1011ULL, 0x161718191A1B1C1DULL, 0x12131415u, 0, Side::Bid, false},
-      {"exec_px", loc('C'), 0x2A2B2C2D2E2F3031ULL, 0x363738393A3B3C3DULL, 0x32333435u, 0x3E3F4041u, Side::Bid,
-       false},
-      {"cancel", loc('X'), 0x4A4B4C4D4E4F5051ULL, 0, 0x52535455u, 0, Side::Bid, false},
-      {"del", loc('D'), 0x5A5B5C5D5E5F6061ULL, 0, 0, 0, Side::Bid, false},
-      {"replace", loc('U'), 0x6A6B6C6D6E6F7071ULL, 0x7273747576777879ULL, 0x7A7B7C7Du, 0x7E7F8081u, Side::Bid,
-       false},
+  const std::vector<std::string> want = {
+      "add 0x1141 0xa1a2a3a4a5a6a7a8 1 0xb1b2b3b4 0xc1c2c3c4",
+      "add 0x1146 0xd1d2d3d4d5d6d7d8 0 0xe1e2e3e4 0x71727374",
+      "exec 0x1145 0xa0b0c0d0e0f1011 0x12131415 0x161718191a1b1c1d",
+      "exec_px 0x1143 0x2a2b2c2d2e2f3031 0x32333435 0x363738393a3b3c3d 0x3e3f4041 false",
+      "cancel 0x1158 0x4a4b4c4d4e4f5051 0x52535455",
+      "del 0x1144 0x5a5b5c5d5e5f6061",
+      "replace 0x1155 0x6a6b6c6d6e6f7071 0x7273747576777879 0x7a7b7c7d 0x7e7f8081",
   };
   CHECK(book.calls == want);
 
   RecordingBook failing;
-  failing.fail_on = 'c';  // cancel
+  failing.fail_on = 'c';
   const Result stopped = scan(Bytes(stream), book_consumer(failing, audit));
-  CHECK(!stopped.has_value());
-  CHECK_EQ(u8(stopped.error().fault), u8(Fault::rejected));
-  CHECK(stopped.error().tag == u8('X'));
+  CHECK(!stopped && stopped.error().fault == Fault::rejected && stopped.error().tag == u8('X'));
   CHECK_EQ(failing.calls.size(), 5u);
-}
-
-void printable_yes() {
-  for (Frame f : golden()) {
-    if (char(f.b[2]) != 'C') continue;
-    f.ch(31, 'Y');
-    bool seen = false;
-    const Result r = scan(Bytes(f.b), [&]<class M>(const M& m) {
-      if constexpr (std::same_as<M, OrderExecutedPrice>) seen = m.printable();
-      return true;
-    });
-    CHECK(r.has_value());
-    CHECK(seen);
-  }
-}
-
-}  // namespace
-
-int main() {
-  every_field_of_every_type();
-  registry_is_the_23_spec_types();
-  empty_input_is_zero_frames();
-  zero_length();
-  truncation_at_every_byte();
-  plus_minus_one_length();
-  every_other_length_of_a_known_tag();
-  unknown_tags();
-  bad_side_and_printable_bytes();
-  consumer_rejection_reports_its_frame();
-  book_projection();
-  printable_yes();
 }
