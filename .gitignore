@@ -6,3 +6,6 @@ build*/
 *.profraw
 *.profdata
 .DS_Store
+
+# Third-party tools cloned and built for the W1 capability test (docs/external-tools.md).
+.ext/
