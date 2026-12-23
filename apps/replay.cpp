@@ -43,31 +43,31 @@ int run(wire::Bytes bytes, Book book) {
   std::size_t live = 0;
   book.walk([&](const OrderRow&) { ++live; });
   // Unwarmed and unpinned, page faults included. Not a benchmark (SPEC §7).
+  const bool ok = book.consistent();
   std::printf("frames\t%llu\nlive_orders\t%zu\ndigest\t%016llx\nconsistent\t%d\nrough_ns_per_frame\t%llu\n", ull(*r),
-              live, ull(book.sink().value()), book.consistent(), ull(*r ? ns / *r : 0));
-  return book.consistent() ? 0 : 1;
-}
-
-void print(const Event& e) {
-  std::printf("  {%llu, %llu, %u, %u, %u, '%c', %u},\n", ull(e.ref), ull(e.aux), e.qty, e.px, e.loc, e.tag, e.flag);
+              live, ull(book.sink().value()), ok, ull(*r ? ns / *r : 0));
+  return ok ? 0 : 1;
 }
 
 // The locate's last 32 updates, after the older updates that created their
 // orders or rested at the last update's price.
 void dump_history(wire::Bytes bytes, u64 last_frame) {
+  auto scan_to = [&](auto on_event) {
+    u64 frame = 0;
+    EventBook book{on_event};
+    (void)scan_into(bytes, book, [&] { return frame++ < last_frame; });
+  };
   Event last{};
-  u64 frame = 0;
-  EventBook find_last{[&](const Event& e) { return last = e, true; }};
-  (void)scan_into(bytes, find_last, [&] { return frame++ < last_frame; });
-
+  scan_to([&](const Event& e) { return last = e, true; });
   std::vector<Event> history;
-  frame = 0;
-  EventBook collect{[&](const Event& e) {
+  scan_to([&](const Event& e) {
     if (e.loc == last.loc) history.push_back(e);
     return true;
-  }};
-  (void)scan_into(bytes, collect, [&] { return frame++ < last_frame; });
+  });
 
+  auto print = [](const Event& e) {
+    std::printf("  {%llu, %llu, %u, %u, %u, '%c', %u},\n", ull(e.ref), ull(e.aux), e.qty, e.px, e.loc, e.tag, e.flag);
+  };
   const std::size_t tail = history.size() - std::min<std::size_t>(history.size(), 32);
   std::printf("updates of locate %u as Events, origins first:\n", last.loc);
   for (std::size_t i = 0; i < tail; ++i) {

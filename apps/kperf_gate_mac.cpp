@@ -80,10 +80,6 @@ std::vector<Node> ring(std::size_t nodes, u64 seed) {
   return v;
 }
 
-struct Failure {
-  pmu::Error e;
-};
-
 void print_error(const char* what, const pmu::Error& e) {
   std::printf("%s: %s rc=%ld errno=%d (%s)%s%s\n", what, e.step.c_str(), e.rc, e.err, e.err ? std::strerror(e.err) : "-",
               e.detail.empty() ? "" : " ", e.detail.c_str());
@@ -103,7 +99,7 @@ Sample measure(const pmu::Session* s, F&& work, const Counts& overhead = {}) {
   auto read = [&]() -> Counts {
     if (!s) return {};
     auto r = s->read();
-    if (!r) throw Failure{r.error()};
+    if (!r) throw r.error();
     return *r;
   };
   std::array<Sample, 3> x;
@@ -138,11 +134,6 @@ struct Row {
   u64 units;
   Sample s;
 };
-
-bool within(u64 got, u64 want, u64 pct) {
-  const u64 diff = got > want ? got - want : want - got;
-  return diff * 100 <= want * pct;
-}
 
 int run(const pmu::Session* s) {
   constexpr u64 add_iters = 100'000'000, branch_n = 16u << 20, chase_steps = 4u << 20;
@@ -181,7 +172,7 @@ int run(const pmu::Session* s) {
     return 2;
   }
 
-  if (auto r = s->armed(); !r) throw Failure{r.error()};
+  if (auto r = s->armed(); !r) throw r.error();
 
   std::printf("\nmedian of 3 per unit (iteration or step), empty read pair subtracted\n%-34s %10s %9s %9s %9s %9s %9s\n",
               "workload", "ns", "cycles", "insn", "br_mis", "l1d_refl", "l1d_lmis");
@@ -203,8 +194,10 @@ int run(const pmu::Session* s) {
     std::printf("%-40s %-16s %-28s %s\n", what.c_str(), got.c_str(), want.c_str(), ok ? "PASS" : "FAIL");
   };
   auto insn = [&](const Row& r, u64 want) {
-    check(pmu::instructions, r.name + " instructions", std::to_string(r.s.d[pmu::instructions]),
-          std::to_string(want) + " +-3%", within(r.s.d[pmu::instructions], want, 3));
+    const u64 got = r.s.d[pmu::instructions];
+    const u64 diff = got > want ? got - want : want - got;
+    check(pmu::instructions, r.name + " instructions", std::to_string(got), std::to_string(want) + " +-3%",
+          diff * 100 <= want * 3);
   };
   insn(rows[0], 10 * add_iters);
   insn(rows[1], 4 * branch_n + ones);
@@ -219,8 +212,8 @@ int run(const pmu::Session* s) {
   check(pmu::br_mis_pred, "random branch misses / branch", milli(rnd_mis, 1000), "0.400..0.600", rnd_mis >= 400 && rnd_mis <= 600);
   check(pmu::br_mis_pred, "all-zero branch misses / branch", milli(zer_mis, 1000), "< 0.010", zer_mis < 10);
 
-  std::vector<u64> refill;
-  for (std::size_t i = 0; i < footprints.size(); ++i) refill.push_back(rate(rows[3 + i], pmu::l1d_refill));
+  std::array<u64, footprints.size()> refill;
+  for (std::size_t i = 0; i < footprints.size(); ++i) refill[i] = rate(rows[3 + i], pmu::l1d_refill);
   check(pmu::l1d_refill, "chase 16 KiB L1D refills / step", milli(refill.front(), 1000), "< 0.050", refill.front() < 50);
   check(pmu::l1d_refill, "chase 64 MiB L1D refills / step", milli(refill.back(), 1000), ">= 0.800", refill.back() >= 800);
   bool monotone = true;
@@ -230,7 +223,7 @@ int run(const pmu::Session* s) {
   check(pmu::l1d_lmiss_rd, "chase 16 KiB L1D load misses / step", milli(lmiss_lo, 1000), "< 0.050", lmiss_lo < 50);
   check(pmu::l1d_lmiss_rd, "chase 64 MiB L1D load misses / step", milli(lmiss_hi, 1000), ">= 0.800", lmiss_hi >= 800);
 
-  if (auto r = s->armed(); !r) throw Failure{r.error()};
+  if (auto r = s->armed(); !r) throw r.error();
 
   const char* verdict = !fixed_ok ? "FAIL (cycles, instructions)" : !configurable_ok ? "PARTIAL (configurable events failed)" : "PASS";
   std::printf("\nkperf gate: %s\n", verdict);
@@ -265,8 +258,8 @@ int main(int, char** argv) {
     }
     std::printf("counting session armed\n");
     return run(&session);
-  } catch (const Failure& f) {
-    print_error("kperf gate: FAIL", f.e);
+  } catch (const pmu::Error& e) {
+    print_error("kperf gate: FAIL", e);
     return 1;
   }
 }
