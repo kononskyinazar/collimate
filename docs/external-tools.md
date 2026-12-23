@@ -7,7 +7,7 @@ Scope: SPEC §6.8, W1 slice. This page records what two third-party ITCH tools c
 | Tool | Role | Verdict |
 |---|---|---|
 | `bbalouki/itch` | Independent decoder | Usable. Decoder only, no book. Claim limit: field-level decode equality (M). It cannot support any L, R or Z claim. |
-| `groovg/itch-book` | Independent book | Usable. L, R and Z come out of its public C++ API through a small adapter. The MPID column of R is adapter-derived, so it is a gap as independent evidence. |
+| `groovg/itch-book` | Independent book | Usable for L, Z and per-order quantities. L, R and Z come out of its public C++ API through a small adapter. Its within-level rank is arrival order, not collimate's ascending-ref priority (SPEC §5.2, A1), so R rank is a different model and not an oracle. The MPID column of R is adapter-derived, so it is a gap as independent evidence. |
 
 Both repositories exist under the named owners. No substitution was made.
 
@@ -37,7 +37,7 @@ Environment: Apple M5, macOS (Darwin 25.6.0), Homebrew clang 23.1.8, CMake 4.5.2
 | Decodes all 23 types | Yes, registry covers all 23 (`SAFECXDUBHRYPQINLVWKJhO`) | 17 decoded (S R H Y h J A F E C X D U P Q B I). L V W K N O are skipped by length and reported through `on_other` |
 | Message fields M | Yes, every field as an attribute. Prices are exact raw integers in the pure-Python path. `decode()` converts to float, so do not use it | Yes for the 17 decoded types. Prices are `Fixed<4,...,int64>` with an exact `raw()` |
 | L (level totals) | No. No book | Yes. `Level{key, shares, head, tail, orders}` through `book->side(buy)` |
-| R (per-order rows, FIFO rank) | No | Yes. Walk `Level::head` through `Order::next` with `orders().find(ref)`. Gives ref, leaves, rank |
+| R (per-order rows, FIFO rank) | No | Yes, in arrival order. Walk `Level::head` through `Order::next` with `orders().find(ref)`. Gives ref, leaves, rank. Every add goes to the tail, so rank is arrival order, not ascending ref (see Rank model) |
 | R mpid column | No | No. MPID is decoded on `F` but not stored. The adapter keeps a side table |
 | Z (level count, live count) | No | Yes. Level count is `side().size()`. Live count is the sum of `Level::orders` |
 | Frame cut control | Counting yielded messages gives the frame ordinal. No byte offset is exposed. Parser stops after an `S`/`C` end-of-messages event | `parse()` is stateless over a byte span, so the adapter parses one frame at a time and snapshots at any ordinal or timestamp |
@@ -127,11 +127,25 @@ N=9    B 1000000  qty 460  3 orders   refs 1,2,5  leaves 60,150,250     (U moved
 N=12   B 1000000  qty 250  1 order    ref 5 leaves 250 mpid 4753434f    (only the replaced order is live)
 ```
 
-Partial reductions keep queue position, a non-printable `C` still reduces the order, and `U` loses priority. These match SPEC §5.2 semantics. The `GSCO` carry-over through `U` comes from the adapter side table, not from the tool.
+Partial reductions keep queue position, a non-printable `C` still reduces the order, and `U` loses priority. These match SPEC §5.2 semantics. The refs in this scenario ascend in arrival order, so it cannot tell arrival priority from ref priority. The `GSCO` carry-over through `U` comes from the adapter side table, not from the tool.
+
+### Rank model
+
+`make_rank.py` writes a stock directory and two bid adds at one price: ref 20, then the older ref 10. collimate's v0 puts ref 10 first (`add_with_oldest_ref_lands_at_head` in `tests/v0_semantics_test.cpp`), because NASDAQ priority within a level is ascending ref (SPEC §5.2, A1: every gated E on both days hits the smallest live ref). itch-book keeps arrival order:
+
+```
+$ .ext/itchbook_dump .ext/rank.itch 3 AAPL
+L	3	1	B	1000000	300	2
+R	3	1	B	1000000	0	20	100	-
+R	3	1	B	1000000	1	10	200	-
+Z	3	1	1	2
+```
+
+Rank 0 is ref 20. collimate's rank 0 is ref 10. The two orders part wherever an add lands ahead of the tail: 310,513 inserts on 01302019 and 360,450 on 12302019 (`a1.level_non_tail_inserts` in `docs/stats/`). The level total, the order count and the set of (ref, leaves) rows still agree.
 
 ## Claim limits for §6.8
 
-1. **`groovg/itch-book`: L3 claim allowed**, for L and Z on all selected symbols and for R columns locate, side, price, rank, ref, leaves. The tool keeps real FIFO chains, so rank equality is evidence of queue order, not only of totals.
+1. **`groovg/itch-book`: L3 claim allowed for quantities, not for queue order.** L and Z on all selected symbols, and R columns locate, side, price, ref, leaves compared as a set per level (per-order quantities). R rank is **unsupported**: itch-book ranks by arrival and collimate by ascending ref (see Rank model), so a rank mismatch is a model difference, not a bug. Queue order is verified by collimate's own walk and by A1 against NASDAQ executions (SPEC §6.3, §6.4), not by this tool.
 2. **R `mpid_hex` is a gap.** The book does not store MPIDs. The adapter's side table is our own policy (set on `F`, carried across `U`), so equality there is not independent evidence. Report the column as unsupported, or compare it under an explicit "adapter-derived" label.
 3. **`bbalouki/itch`: decode claim only.** It has no book, so it supports M equality and nothing about L, R or Z. Do not report it as an L2 source either.
 4. **Not covered by either tool.**
@@ -161,6 +175,8 @@ Partial reductions keep queue position, a non-printable `C` still reduces the or
 ```
 python3 docs/external-tools-spike/make_mini.py .ext/mini.itch
 .ext/itchbook_dump .ext/mini.itch 4,8,9,12 AAPL 100
+python3 docs/external-tools-spike/make_rank.py .ext/rank.itch
+.ext/itchbook_dump .ext/rank.itch 3 AAPL
 ITCH_NO_CPP=1 python3 docs/external-tools-spike/bbalouki_dump.py .ext/bbalouki-itch .ext/mini.itch 100
 awk -f docs/external-tools-spike/check_snapshot.awk snapshot.tsv
 ```
