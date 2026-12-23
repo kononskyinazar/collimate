@@ -2,7 +2,7 @@ collimate stats: data/01302019.NASDAQ_ITCH50
 
   frames        PASS       the whole file decodes
   types         INFO       per-type frame histogram
-  A1            FAIL       refs strictly increase in A/F/U-new order
+  A1            PASS       NASDAQ priority within a level is ascending ref: every gated E hits the smallest live ref of its level, which is v0's head
   A2            PASS       displayed A/F/U prices >= $1 are whole-cent
   A3            FAIL       most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)
   A4            PASS       max level total < 2^32
@@ -46,20 +46,27 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   types.N.RetailInterest               0
   types.O.DirectListing                0
 
-[A1] FAIL: refs strictly increase in A/F/U-new order
+[A1] PASS: NASDAQ priority within a level is ascending ref: every gated E hits the smallest live ref of its level, which is v0's head
+  a1.gated_execs                       7998757
+  a1.gated_at_min_ref                  7998757
+  a1.gated_at_min_ref_ppm              1000000
+  a1.gated_at_v0_head                  7998757
   a1.issued                            191919099
   a1.non_increasing                    144999048
   a1.non_increasing_within_locate      813636
-  a1.level_appends                     191919099
-  a1.level_fifo_inversions             32707
+  a1.level_inserts                     191919099
+  a1.level_non_tail_inserts            310513
   a1.reused_day_wide                   0
   a1.ref_min                           92
   a1.ref_max                           329176641
   a1.density_ppm                       583027
-  - first day-wide violation: frame 219809 (A) ref 92 after day max 9601 at t=14400002037252ns
-  - first within-locate violation: frame 10532277 (F) ref 3384494 after locate max 6327938 at t=34200000564930ns
-  - first level FIFO inversion: frame 10532510 (A) ref 3824686 queued behind 6168998 at t=34200001148325ns
-  - level_fifo_inversions = accepted appends whose ref is <= the ref of the order ahead of it in its level: 0 means FIFO order equals ref order in every level (the property SPEC 6.3 uses)
+  - gated E at the smallest live ref 100.0000%, at v0's head 100.0000%
+  - first day-wide decrease: frame 219809 (A) ref 92 after day max 9601 at t=14400002037252ns
+  - first within-locate decrease: frame 10532277 (F) ref 3384494 after locate max 6327938 at t=34200000564930ns
+  - first non-tail insert: frame 10532510 (A) ref 3824686 ahead of tail 6168998 at t=34200001148325ns
+  - smallest live ref = the head in a level that only took tail inserts, else the minimum over a walk of the level's orders; gate as in exec_at_head
+  - non_increasing (day-wide) and non_increasing_within_locate are information: refs are not monotone, so v0 inserts each A/F/U at its ascending-ref place in the level (SPEC 5.2)
+  - level_non_tail_inserts = accepted A/F/U that landed ahead of a live order in its level: where ref priority and arrival order differ
   - day-wide reuse is exact (bitset over every issued ref)
   - density = issued / (ref_max - ref_min + 1)
 
@@ -114,7 +121,7 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a3.span_max                          329176402
   - ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill
   - k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)
-  - span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric only if refs increase day-wide (A1), kept for reference; quantiles are bucket upper bounds
+  - span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric only if refs increase day-wide (a1.non_increasing = 0), kept for reference; quantiles are bucket upper bounds
 
 [A4] PASS: max level total < 2^32
   a4.max_level_qty                     4822255
@@ -205,8 +212,8 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a9.pretouch_major_faults             686395
   a9.pretouch_pageins                  686395
   a9.pretouch_diskio_bytesread         11245883392
-  a9.pretouch_ms                       10437
-  a9.replay_ms                         85383
+  a9.pretouch_ms                       8837
+  a9.replay_ms                         85514
   a9.replay_frames                     368366634
   a9.chunk_frames                      1048576
   a9.chunks                            352
@@ -215,8 +222,8 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a9.largest_clean_frames              0
   a9.largest_clean_first_byte          0
   a9.largest_clean_bytes               0
-  a9.peak_rss_bytes                    6595575808
-  a9.resident_bytes_after              5894995968
+  a9.peak_rss_bytes                    5036097536
+  a9.resident_bytes_after              4975181824
   - deltas across the replay only, after a read of one byte per page of the measured bytes
   - largest clean window = longest run of consecutive chunks with all three deltas 0
   - provisional: v0's std containers stand in for the real arenas; re-run in W4
@@ -247,23 +254,23 @@ collimate stats: data/01302019.NASDAQ_ITCH50
 
 [exec_at_head] INFO: E hits the head of its level during continuous trading (SPEC 6.4)
   exec.gated                           7998757
-  exec.gated_at_head                   7991725
-  exec.gated_at_head_ppm               999120
+  exec.gated_at_head                   7998757
+  exec.gated_at_head_ppm               1000000
   exec.all                             8096995
-  exec.all_at_head                     8089939
+  exec.all_at_head                     8096995
   exec.ungated                         98238
-  exec.ungated_at_head                 98214
-  exec.not_head_older_than_head        7056
+  exec.ungated_at_head                 98238
+  exec.not_head_older_than_head        0
   exec.gated_at_min_ref                7998757
   exec.gated_at_min_ref_ppm            1000000
   exec.all_at_min_ref                  8096995
-  - gated share 99.9120%, all E 99.9128%
+  - gated share 100.0000%, all E 100.0000%
   - ref-priority model (head = smallest live ref in the level): gated 100.0000%, all E 100.0000%
-  - not_head_older_than_head = all E (gated or not) whose order is not v0's head but has a smaller ref than the head: NASDAQ gave it priority by ref, not by arrival
+  - not_head_older_than_head = all E (gated or not) whose order is not v0's head but has a smaller ref than the head; v0 orders each level by ref, so this is 0 unless v0 is wrong
   - gate: an accepted E counts iff market hours are open (last S event 'Q', until 'M') and its locate's last H trading state is 'T' and no NASDAQ (market 'Q') operational halt is active
 
 [runtime] INFO: wall time of this run
-  runtime.stats_pass_ms                167831
-  runtime.stats_pass_ns_per_frame      455
-  runtime.v0_replay_ns_per_frame       231
+  runtime.stats_pass_ms                167310
+  runtime.stats_pass_ns_per_frame      454
+  runtime.v0_replay_ns_per_frame       232
   - stats pass = scan + V0Book + collectors; v0 replay = scan + V0Book (the A9 phase)

@@ -243,11 +243,12 @@ struct Facts {
   std::optional<wire::Error> decode_error;
   std::array<u64, 128> types{};
 
-  // A1, A5. Day-wide order, per-locate order, and the order §6.3 relies on:
-  // each appended order's ref against the order ahead of it in its level.
+  // A1, A5. What the book relies on: every E hits the smallest live ref of
+  // its level. Day-wide and per-locate ref order, and how often an insert
+  // lands ahead of the tail, are information only.
   u64 refs_issued = 0, refs_non_increasing = 0, refs_reused = 0;
-  u64 refs_non_increasing_in_locate = 0, level_appends = 0, level_fifo_inversions = 0;
-  std::optional<RefStep> first_in_locate, first_fifo_inversion;
+  u64 refs_non_increasing_in_locate = 0, level_inserts = 0, level_non_tail_inserts = 0;
+  std::optional<RefStep> first_in_locate, first_non_tail_insert, first_off_model;
   u64 ref_min = ~u64(0), ref_max = 0;
   bool reuse_exact = true;
   std::optional<RefStep> first_non_increasing;
@@ -362,12 +363,12 @@ class Analyzer {
     if constexpr (std::same_as<M, wire::AddOrder> || std::same_as<M, wire::AddOrderMpid>) {
       issue(loc, m.ref(), M::tag, frame, m.timestamp());
       priced(loc, m.side(), m.price());
-      return appended(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
+      return inserted(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
     } else if constexpr (std::same_as<M, wire::OrderReplace>) {
       for (RingSim& r : rings_) r.lookup(m.ref());
       issue(loc, m.new_ref(), M::tag, frame, m.timestamp());
       if (const Links o = book_.links(m.ref()); o.live && o.locate == loc) priced(loc, o.side, m.price());
-      return appended(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
+      return inserted(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
     }
     for (RingSim& r : rings_) r.lookup(m.ref());
     if constexpr (std::same_as<M, wire::OrderExecuted>) {
@@ -382,6 +383,8 @@ class Analyzer {
       f_.exec_behind_younger_head += ok && head_ref > m.ref();
       f_.exec_all_at_min_ref += ok && min_ref == m.ref();
       f_.exec_gated_at_min_ref += ok && continuous && min_ref == m.ref();
+      if (ok && continuous && min_ref != m.ref() && !f_.first_off_model)
+        f_.first_off_model = RefStep{frame, M::tag, m.ref(), min_ref, m.timestamp()};
       return ok;
     }
     return wire::project(book_, m);
@@ -389,23 +392,25 @@ class Analyzer {
 
   static u64 level_key(u16 loc, Side s, u32 px) noexcept { return u64(loc) << 33 | u64(s) << 32 | px; }
 
-  // The order ahead of a just-appended order must have a smaller ref for
-  // FIFO order to equal ref order within the level (SPEC §6.3).
-  bool appended(bool ok, u64 ref, char tag, u64 frame, u64 ts) {
+  // An insert that lands ahead of the tail is where ref priority and arrival
+  // order part (SPEC §5.2).
+  bool inserted(bool ok, u64 ref, char tag, u64 frame, u64 ts) {
     if (!ok) return false;
-    ++f_.level_appends;
-    if (const Links l = book_.links(ref); l.prev_ref != 0 && l.prev_ref >= ref) {
-      ++f_.level_fifo_inversions;
-      if (!f_.first_fifo_inversion) f_.first_fifo_inversion = RefStep{frame, tag, ref, l.prev_ref, ts};
-      inverted_levels_.insert(level_key(l.locate, l.side, l.price));
+    ++f_.level_inserts;
+    if (const Links l = book_.links(ref); l.next_ref != 0) {
+      ++f_.level_non_tail_inserts;
+      if (!f_.first_non_tail_insert)
+        f_.first_non_tail_insert = RefStep{frame, tag, ref, book_.level(l.locate, l.side, l.price).tail_ref, ts};
+      reordered_levels_.insert(level_key(l.locate, l.side, l.price));
     }
     return true;
   }
 
-  // A level that never took an inversion holds strictly ascending refs, so
-  // its head is its minimum; only levels that did are walked.
+  // A level that only ever took inserts at its tail has arrival order equal
+  // to ref order, so its head is its minimum; only the other levels are
+  // walked, and the walk's minimum does not depend on v0's queue order.
   u64 min_ref_of(const Links& o, u64 head_ref) const {
-    if (!inverted_levels_.contains(level_key(o.locate, o.side, o.price))) return head_ref;
+    if (!reordered_levels_.contains(level_key(o.locate, o.side, o.price))) return head_ref;
     u64 lo = head_ref;
     for (u64 r = head_ref; r != 0; r = book_.links(r).next_ref) lo = std::min(lo, r);
     return lo;
@@ -470,7 +475,7 @@ class Analyzer {
       touch(d.locate, d.side);
     } else if (q == 0) {
       level_qty_.erase(k);
-      inverted_levels_.erase(k);
+      reordered_levels_.erase(k);
       L.erase(d.price, key_of(d.side, d.price));
       touch(d.locate, d.side);
     }
@@ -524,7 +529,7 @@ class Analyzer {
   TradingGate gate_;
   std::vector<std::array<SideLevels, 2>> sides_;
   std::unordered_map<u64, u64, Mix> level_qty_;
-  std::unordered_set<u64, Mix> inverted_levels_;
+  std::unordered_set<u64, Mix> reordered_levels_;
   std::vector<u64> seen_;
   std::vector<u64> last_ref_;
   std::vector<RingSim> rings_;
@@ -605,26 +610,41 @@ inline std::vector<Finding> findings(const Facts& f) {
       r.numbers.push_back({std::format("types.{}.{}", s.tag, s.name), f.types[static_cast<u8>(s.tag)]});
   }
   {
-    Finding& r = row("A1", "refs strictly increase in A/F/U-new order", pass_if(f.refs_non_increasing == 0));
-    r.numbers = {{"a1.issued", f.refs_issued},
+    const ExecModel& m = f.exec_gated;
+    const bool ok = f.exec_gated_at_min_ref == m.execs && m.at_head == m.execs;
+    Finding& r = row("A1", "NASDAQ priority within a level is ascending ref: every gated E hits the smallest live ref "
+                           "of its level, which is v0's head",
+                     pass_if(ok));
+    r.numbers = {{"a1.gated_execs", m.execs},
+                 {"a1.gated_at_min_ref", f.exec_gated_at_min_ref},
+                 {"a1.gated_at_min_ref_ppm", ppm(f.exec_gated_at_min_ref, m.execs)},
+                 {"a1.gated_at_v0_head", m.at_head},
+                 {"a1.issued", f.refs_issued},
                  {"a1.non_increasing", f.refs_non_increasing},
                  {"a1.non_increasing_within_locate", f.refs_non_increasing_in_locate},
-                 {"a1.level_appends", f.level_appends},
-                 {"a1.level_fifo_inversions", f.level_fifo_inversions},
+                 {"a1.level_inserts", f.level_inserts},
+                 {"a1.level_non_tail_inserts", f.level_non_tail_inserts},
                  {"a1.reused_day_wide", f.refs_reused},
                  {"a1.ref_min", f.refs_issued ? f.ref_min : 0},
                  {"a1.ref_max", f.ref_max},
                  {"a1.density_ppm", f.refs_issued ? ppm(f.refs_issued, f.ref_max - f.ref_min + 1) : 0}};
+    r.notes.push_back(std::format("gated E at the smallest live ref {}, at v0's head {}",
+                                  pct(f.exec_gated_at_min_ref, m.execs), pct(m.at_head, m.execs)));
     auto step = [&](std::string_view what, const std::optional<RefStep>& s, std::string_view than) {
       if (s)
         r.notes.push_back(std::format("first {}: frame {} ({}) ref {} {} {} at t={}ns", what, s->frame, s->tag, s->ref,
                                       than, s->prev_max, s->timestamp));
     };
-    step("day-wide violation", f.first_non_increasing, "after day max");
-    step("within-locate violation", f.first_in_locate, "after locate max");
-    step("level FIFO inversion", f.first_fifo_inversion, "queued behind");
-    r.notes.push_back("level_fifo_inversions = accepted appends whose ref is <= the ref of the order ahead of it in "
-                      "its level: 0 means FIFO order equals ref order in every level (the property SPEC 6.3 uses)");
+    step("gated E off the ref-priority model", f.first_off_model, "while the smallest live ref is");
+    step("day-wide decrease", f.first_non_increasing, "after day max");
+    step("within-locate decrease", f.first_in_locate, "after locate max");
+    step("non-tail insert", f.first_non_tail_insert, "ahead of tail");
+    r.notes.push_back("smallest live ref = the head in a level that only took tail inserts, else the minimum over a "
+                      "walk of the level's orders; gate as in exec_at_head");
+    r.notes.push_back("non_increasing (day-wide) and non_increasing_within_locate are information: refs are not "
+                      "monotone, so v0 inserts each A/F/U at its ascending-ref place in the level (SPEC 5.2)");
+    r.notes.push_back("level_non_tail_inserts = accepted A/F/U that landed ahead of a live order in its level: where "
+                      "ref priority and arrival order differ");
     r.notes.push_back(f.reuse_exact ? "day-wide reuse is exact (bitset over every issued ref)"
                                     : "day-wide reuse is a lower bound: some refs exceed the 2^34 bitset");
     r.notes.push_back("density = issued / (ref_max - ref_min + 1)");
@@ -664,7 +684,7 @@ inline std::vector<Finding> findings(const Facts& f) {
                       "occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill");
     r.notes.push_back("k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)");
     r.notes.push_back("span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric "
-                      "only if refs increase day-wide (A1), kept for reference; quantiles are bucket upper bounds");
+                      "only if refs increase day-wide (a1.non_increasing = 0), kept for reference; quantiles are bucket upper bounds");
   }
   {
     Finding& r = row("A4", "max level total < 2^32",
@@ -808,7 +828,7 @@ inline std::vector<Finding> findings(const Facts& f) {
     r.notes.push_back(std::format("ref-priority model (head = smallest live ref in the level): gated {}, all E {}",
                                   pct(f.exec_gated_at_min_ref, m.execs), pct(f.exec_all_at_min_ref, f.exec_all)));
     r.notes.push_back("not_head_older_than_head = all E (gated or not) whose order is not v0's head but has a "
-                      "smaller ref than the head: NASDAQ gave it priority by ref, not by arrival");
+                      "smaller ref than the head; v0 orders each level by ref, so this is 0 unless v0 is wrong");
     r.notes.push_back("gate: an accepted E counts iff market hours are open (last S event 'Q', until 'M') and its "
                       "locate's last H trading state is 'T' and no NASDAQ (market 'Q') operational halt is active");
   }

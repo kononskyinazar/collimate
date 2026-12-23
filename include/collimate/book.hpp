@@ -220,7 +220,7 @@ class V0Book {
   std::size_t live_orders() const noexcept { return refs_.size(); }
   std::size_t locate_count() const noexcept { return books_.size(); }
 
-  // Visits one side best price first, FIFO within a level.
+  // Visits one side best price first, ascending ref (priority) within a level.
   template <class F>
   void walk(u16 loc, Side s, F&& f) const {
     if (loc >= books_.size()) return;
@@ -253,8 +253,9 @@ class V0Book {
     return f.added == f.executed + f.executed_px + f.cancelled + f.deleted + f.replaced + live_shares();
   }
 
-  // Structural self-check: no empty level, level totals equal their queues,
-  // and the ref index and the queues describe the same set of orders.
+  // Structural self-check: no empty level, strictly ascending refs within a
+  // level, level totals equal their queues, and the ref index and the queues
+  // describe the same set of orders.
   bool consistent() const {
     std::size_t seen = 0;
     for (std::size_t loc = 0; loc < books_.size(); ++loc)
@@ -265,6 +266,7 @@ class V0Book {
           for (auto it = L.queue.begin(); it != L.queue.end(); ++it) {
             const auto r = refs_.find(it->ref);
             if (it->qty == 0 || r == refs_.end()) return false;
+            if (it != L.queue.begin() && std::prev(it)->ref >= it->ref) return false;
             const Locator& o = r->second;
             if (o.loc != loc || o.side != s || o.price != px || o.pos != it) return false;
             sum += it->qty;
@@ -315,11 +317,15 @@ class V0Book {
     return now - leaving + add <= std::numeric_limits<u32>::max();
   }
 
+  // NASDAQ priority within a level is ascending ref (SPEC A1), not arrival:
+  // an order entered before the open arrives at the open with its older ref.
+  // Nearly every insert lands at the tail, so the search starts there.
   void insert(u16 loc, u64 ref, Side s, u32 qty, u32 px) {
     Level& L = ladder(loc, s)[px];
-    L.queue.push_back({ref, qty});
+    auto pos = L.queue.end();
+    while (pos != L.queue.begin() && std::prev(pos)->ref > ref) --pos;
     L.qty += qty;
-    refs_.emplace(ref, Locator{loc, s, px, std::prev(L.queue.end())});
+    refs_.emplace(ref, Locator{loc, s, px, L.queue.insert(pos, {ref, qty})});
     flow_.added += qty;
     sink_.on_delta({ref, px, 0, qty, loc, s});
   }

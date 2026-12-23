@@ -38,7 +38,8 @@ inline std::vector<u64> queue_at(const Book& b, u16 loc, Side s, u32 px) {
   return refs;
 }
 
-inline std::vector<OrderRow> rows(const Book& b) {
+template <class B>
+std::vector<OrderRow> rows(const B& b) {
   std::vector<OrderRow> v;
   b.walk([&](const OrderRow& r) { v.push_back(r); });
   return v;
