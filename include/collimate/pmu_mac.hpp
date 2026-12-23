@@ -26,13 +26,6 @@ inline constexpr std::array<const char*, event_count> event_names{
 
 using Counts = std::array<u64, event_count>;
 
-inline Counts delta(const Counts& after, const Counts& before) {
-  Counts d{};
-  // Saturates: subtracting empty-pair overhead from near-zero counts can dip below zero.
-  for (std::size_t i = 0; i < event_count; ++i) d[i] = after[i] > before[i] ? after[i] - before[i] : 0;
-  return d;
-}
-
 struct Error {
   std::string step;
   long rc = 0;
@@ -99,6 +92,7 @@ class Session {
     }
     if (int rc = kpep_config_kpc_classes(cfg_, &classes)) return kpep_fail("kpep_config_kpc_classes", rc);
     if (int rc = kpep_config_kpc_count(cfg_, &reg_count)) return kpep_fail("kpep_config_kpc_count", rc);
+    if (reg_count > regs_.size()) return fail("kpep_config_kpc_count", static_cast<long>(reg_count), "out of range");
     if (int rc = kpep_config_kpc_map(cfg_, map_.data(), sizeof map_)) return kpep_fail("kpep_config_kpc_map", rc);
     if (int rc = kpep_config_kpc(cfg_, regs_.data(), sizeof regs_)) return kpep_fail("kpep_config_kpc", rc);
 
