@@ -245,6 +245,20 @@ void histogram_bounds() {
   CHECK_EQ(ask.overflow(128), u64(1));
 }
 
+// A feed whose only book message is rejected observes no assumption.
+void rejected_only() {
+  Feed feed;
+  feed.sys('Q').state(1, 'T').del(1, 7);
+  const Facts f = feed.run();
+  CHECK_EQ(f.rejected, u64(1));
+  CHECK_EQ(f.live_lookups, u64(0));
+  const auto t = findings(f);
+  CHECK(row(t, "frames").verdict == Verdict::pass);
+  CHECK(row(t, "v0").verdict == Verdict::fail);
+  for (const char* id : {"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "shares"})
+    CHECK(row(t, id).verdict == Verdict::unmeasured);
+}
+
 // A9 passes only a replay that ran: counters read, the whole input decoded,
 // no book message rejected, at least one frame.
 void residency_verdicts() {
@@ -281,4 +295,5 @@ int main() {
   broken_day();
   histogram_bounds();
   residency_verdicts();
+  rejected_only();
 }

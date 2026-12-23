@@ -286,5 +286,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "stats: cannot write %s\n", tsv);
     return 2;
   }
-  return facts.decode_error ? 1 : 0;
+  if (facts.rejected)
+    std::fprintf(stderr, "stats: v0 rejected %llu book messages\n", static_cast<unsigned long long>(facts.rejected));
+  return facts.decode_error || facts.rejected ? 1 : 0;
 }

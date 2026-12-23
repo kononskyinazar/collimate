@@ -270,8 +270,8 @@ struct Facts {
   std::vector<RingFacts> rings;
   Histogram removal_span;
 
-  // A4, A6 + every v0 counter
-  u64 max_level_qty = 0;
+  // A4, A6 + every v0 counter; live_lookups = E/C/X/D/U whose ref is live
+  u64 max_level_qty = 0, live_lookups = 0;
   Violations violations;
   u64 rejected = 0;
 
@@ -371,12 +371,12 @@ class Analyzer {
       priced(loc, m.side(), m.price());
       return inserted(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
     } else if constexpr (std::same_as<M, wire::OrderReplace>) {
-      for (RingSim& r : rings_) r.lookup(m.ref());
+      lookup(m.ref());
       issue(loc, m.new_ref(), M::tag, frame, m.timestamp());
       if (const Links o = book_.links(m.ref()); o.live && o.locate == loc) priced(loc, o.side, m.price());
       return inserted(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
     }
-    for (RingSim& r : rings_) r.lookup(m.ref());
+    lookup(m.ref());
     if constexpr (std::same_as<M, wire::OrderExecuted>) {
       const Links o = book_.links(m.ref());
       const u64 head_ref = o.live ? book_.level(o.locate, o.side, o.price).head_ref : 0;
@@ -394,6 +394,13 @@ class Analyzer {
       return ok;
     }
     return wire::project(book_, m);
+  }
+
+  // A lookup of a dead ref says nothing about where live orders sit.
+  void lookup(u64 ref) {
+    if (!book_.live(ref)) return;
+    ++f_.live_lookups;
+    for (RingSim& r : rings_) r.lookup(ref);
   }
 
   static u64 level_key(u16 loc, Side s, u32 px) noexcept { return u64(loc) << 33 | u64(s) << 32 | px; }
@@ -597,6 +604,10 @@ inline std::vector<Finding> findings(const Facts& f) {
     return t.emplace_back(Finding{std::move(id), std::move(claim), v, {}, {}});
   };
   auto pass_if = [](bool ok) { return ok ? Verdict::pass : Verdict::fail; };
+  // An assumption with no valid observation in the input is not evidence.
+  auto seen = [&](u64 observations, bool ok) { return observations ? pass_if(ok) : Verdict::unmeasured; };
+  u64 book_messages = 0;
+  for (const char tag : {'A', 'F', 'E', 'C', 'X', 'D', 'U'}) book_messages += f.types[static_cast<u8>(tag)];
 
   {
     Finding& r = row("frames", "the whole file decodes", pass_if(!f.decode_error));
@@ -618,7 +629,7 @@ inline std::vector<Finding> findings(const Facts& f) {
     const bool ok = f.exec_gated_at_min_ref == m.execs && m.at_head == m.execs;
     Finding& r = row("A1", "NASDAQ priority within a level is ascending ref: every gated E hits the smallest live ref "
                            "of its level, which is v0's head",
-                     pass_if(ok));
+                     seen(m.execs, ok));
     r.numbers = {{"a1.gated_execs", m.execs},
                  {"a1.gated_at_min_ref", f.exec_gated_at_min_ref},
                  {"a1.gated_at_min_ref_ppm", ppm(f.exec_gated_at_min_ref, m.execs)},
@@ -655,7 +666,7 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   {
     const u64 n = f.priced_ge_dollar, w = f.priced_ge_dollar_whole;
-    Finding& r = row("A2", "displayed A/F/U prices >= $1 are whole-cent", pass_if(n == w));
+    Finding& r = row("A2", "displayed A/F/U prices >= $1 are whole-cent", seen(n, n == w));
     r.numbers = {{"a2.priced", f.priced},
                  {"a2.ge_dollar", n},
                  {"a2.ge_dollar_whole_cent", w},
@@ -671,7 +682,7 @@ inline std::vector<Finding> findings(const Facts& f) {
     };
     const auto def = std::ranges::find(f.rings, kRingDefault, &RingFacts::k);
     const bool ok = def != f.rings.end() && def->ring_lookups * 100 >= 99 * def->lookups;
-    Finding& r = row("A3", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)", pass_if(ok));
+    Finding& r = row("A3", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)", seen(f.live_lookups, ok));
     r.numbers = {{"a3.k_99", hit_k(99, 100)}, {"a3.k_999", hit_k(999, 1000)}};
     for (const RingFacts& g : f.rings) {
       r.numbers.push_back({std::format("a3.k{}.ring_hit_ppm", g.k), ppm(g.ring_lookups, g.lookups)});
@@ -692,21 +703,22 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   {
     Finding& r = row("A4", "max level total < 2^32",
-                     pass_if(f.max_level_qty < (u64(1) << 32) && f.violations.level_overflow == 0));
+                     seen(f.level_inserts, f.max_level_qty < (u64(1) << 32) && f.violations.level_overflow == 0));
     r.numbers = {{"a4.max_level_qty", f.max_level_qty}, {"a4.v0_level_overflow", f.violations.level_overflow}};
   }
   {
     Finding& r = row("A5", "no duplicate refs in a day",
-                     pass_if(f.violations.duplicate_ref == 0 && f.refs_reused == 0 && f.reuse_exact));
+                     seen(f.refs_issued, f.violations.duplicate_ref == 0 && f.refs_reused == 0 && f.reuse_exact));
     r.numbers = {{"a5.v0_duplicate_live_ref", f.violations.duplicate_ref}, {"a5.reused_day_wide", f.refs_reused}};
   }
   {
-    Finding& r = row("A6", "E/C/X/D/U locate equals the order's locate", pass_if(f.violations.wrong_locate == 0));
-    r.numbers = {{"a6.v0_wrong_locate", f.violations.wrong_locate}};
+    Finding& r = row("A6", "E/C/X/D/U locate equals the order's locate",
+                     seen(f.live_lookups, f.violations.wrong_locate == 0));
+    r.numbers = {{"a6.v0_wrong_locate", f.violations.wrong_locate}, {"a6.live_lookups", f.live_lookups}};
   }
   {
     const Violations& v = f.violations;
-    Finding& r = row("v0", "every v0 violation counter is 0", pass_if(v.total() == 0));
+    Finding& r = row("v0", "every v0 violation counter is 0", seen(book_messages, v.total() == 0));
     r.numbers = {{"v0.bad_locate", v.bad_locate},     {"v0.unknown_ref", v.unknown_ref},
                  {"v0.wrong_locate", v.wrong_locate}, {"v0.bad_shares", v.bad_shares},
                  {"v0.zero_qty", v.zero_qty},         {"v0.level_overflow", v.level_overflow},
@@ -714,7 +726,7 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   {
     const bool fits = f.peak_live_orders < (u64(1) << 32) && f.peak_live_levels < (u64(1) << 32);
-    Finding& r = row("A7", "peaks fit the u32 pool indices and u16 locates of SPEC 5.2", pass_if(fits));
+    Finding& r = row("A7", "peaks fit the u32 pool indices and u16 locates of SPEC 5.2", seen(f.peak_live_orders, fits));
     r.numbers = {{"a7.peak_live_orders", f.peak_live_orders},
                  {"a7.peak_live_levels", f.peak_live_levels},
                  {"a7.peak_levels_one_side", f.peak_side_levels},
@@ -733,7 +745,8 @@ inline std::vector<Finding> findings(const Facts& f) {
   {
     const Histogram& h = f.distance;
     const auto w = window_w(h);
-    Finding& r = row("A8", "p99.9 of A/F/U distance-from-best fits a supported W (64..4096)", pass_if(w.has_value()));
+    Finding& r = row("A8", "p99.9 of A/F/U distance-from-best fits a supported W (64..4096)",
+                     seen(h.count(), w.has_value()));
     auto dist = [&](std::string_view pre, const Histogram& g) {
       r.numbers.insert(r.numbers.end(), {{std::format("{}samples", pre), g.count()},
                                          {std::format("{}p50", pre), g.quantile(1, 2)},
@@ -799,7 +812,7 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   {
     const ShareFlow& s = f.shares;
-    Finding& r = row("shares", "share flow reconciles at EOF (SPEC 6.5)", pass_if(f.reconciles));
+    Finding& r = row("shares", "share flow reconciles at EOF (SPEC 6.5)", seen(s.added, f.reconciles));
     r.numbers = {{"shares.added", s.added},          {"shares.executed_E", s.executed},
                  {"shares.executed_C", s.executed_px}, {"shares.cancelled_X", s.cancelled},
                  {"shares.deleted_D", s.deleted},      {"shares.replaced_U_old", s.replaced},
