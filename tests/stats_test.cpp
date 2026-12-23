@@ -1,5 +1,6 @@
 // stats over hand-built feeds: one clean day with a known distance, span and
-// overflow profile, and one that breaks A1, A5 and A6.
+// overflow profile, one whose refs go back in time and still keep ref
+// priority, and one that breaks A1, A5 and A6.
 #include "check.hpp"
 
 #include <collimate/stats.hpp>
@@ -76,7 +77,7 @@ void clean_day() {
       .add(L, 7, Side::Ask, 100, 101000)   // empty side
       .exec(L, 5, 100)                     // head of its level
       .add(L, 8, Side::Bid, 10, 100000)    // d = 0, queued behind ref 1
-      .exec(L, 8, 10)                      // not the head
+      .exec(L, 1, 10)                      // head, partial
       .del(L, 2)
       .replace(L, 3, 9, 100, 99800);       // d = 2 against best 100000
   feed.dir(2, "MSFT").state(2, 'H').add(2, 10, Side::Bid, 5, 50000).add(2, 11, Side::Ask, 5, 49900);
@@ -106,14 +107,14 @@ void clean_day() {
   CHECK_EQ(f.peak_side_levels, u64(6));
   CHECK_EQ(f.peak_overflow[0], u64(2));  // W=64: 90000 and the sub-penny level
   for (std::size_t w = 1; w < kWindows.size(); ++w) CHECK_EQ(f.peak_overflow[w], u64(1));
-  CHECK_EQ(f.peak_live_orders, u64(9));
+  CHECK_EQ(f.peak_live_orders, u64(10));
   CHECK_EQ(f.peak_live_levels, u64(9));
 
-  // Removal spans: E5 at max 7 -> 2, E8 at 8 -> 0, D2 -> 6, U-old 3 -> 5.
-  CHECK_EQ(f.removal_span.count(), u64(4));
+  // Removal spans: E5 at max 7 -> 2, D2 -> 6, U-old 3 -> 5.
+  CHECK_EQ(f.removal_span.count(), u64(3));
   CHECK_EQ(f.removal_span.max(), u64(6));
-  CHECK_EQ(f.level_appends, u64(13));
-  CHECK_EQ(f.level_fifo_inversions, u64(0));
+  CHECK_EQ(f.level_inserts, u64(13));
+  CHECK_EQ(f.level_non_tail_inserts, u64(0));
   CHECK_EQ(f.refs_non_increasing_in_locate, u64(0));
 
   CHECK_EQ(f.max_level_qty, u64(110));
@@ -121,9 +122,10 @@ void clean_day() {
   CHECK(f.reconciles);
 
   CHECK_EQ(f.exec_gated.execs, u64(2));
-  CHECK_EQ(f.exec_gated.at_head, u64(1));
+  CHECK_EQ(f.exec_gated.at_head, u64(2));
   CHECK_EQ(f.exec_behind_younger_head, u64(0));
-  CHECK_EQ(f.exec_gated_at_min_ref, u64(1));
+  CHECK_EQ(f.exec_gated_at_min_ref, u64(2));
+  CHECK(!f.first_off_model);
   CHECK_EQ(f.crossed.size(), std::size_t{2});
   CHECK(f.crossed[0].at == "S 'Q'" && f.crossed[0].examples.empty());
   const CrossSnapshot& eof = f.crossed[1];
@@ -140,39 +142,69 @@ void clean_day() {
   CHECK(row(t, "A9").verdict == Verdict::unmeasured);
 }
 
+// Orders entered before the open arrive at the open with their entry-time
+// refs; NASDAQ fills them first, and so does v0.
+void older_ref_keeps_priority() {
+  Feed feed;
+  feed.sys('Q').state(1, 'T');
+  feed.add(1, 20, Side::Bid, 100, 10000)
+      .add(1, 30, Side::Bid, 100, 10000)
+      .add(1, 10, Side::Bid, 100, 10000)  // ahead of 20 and 30
+      .add(1, 25, Side::Bid, 100, 10000)  // between 20 and 30
+      .exec(1, 10, 100)
+      .exec(1, 20, 40);
+  const Facts f = feed.run();
+
+  CHECK_EQ(f.refs_non_increasing, u64(2));
+  CHECK_EQ(f.level_inserts, u64(4));
+  CHECK_EQ(f.level_non_tail_inserts, u64(2));
+  CHECK_EQ(f.first_non_tail_insert->ref, u64(10));
+  CHECK_EQ(f.first_non_tail_insert->prev_max, u64(30));
+  CHECK(f.exec_gated == (ExecModel{2, 2}));
+  CHECK_EQ(f.exec_gated_at_min_ref, u64(2));
+  CHECK(!f.first_off_model);
+  const auto t = findings(f);
+  CHECK(row(t, "A1").verdict == Verdict::pass);
+}
+
 void broken_day() {
   Feed feed;
+  feed.sys('Q').state(1, 'T');
   feed.add(1, 10, Side::Bid, 100, 10000)
-      .add(1, 5, Side::Bid, 100, 10000)   // A1: 5 after 10
+      .add(1, 5, Side::Bid, 100, 10000)   // below the day max: lands ahead of 10
       .add(1, 10, Side::Ask, 100, 10100)  // A5: live duplicate, rejected by v0
       .exec(2, 5, 1)                      // A6: ref 5 lives on locate 1
       .del(1, 5)
-      .add(1, 5, Side::Bid, 1, 10000)     // A5 day-wide: 5 again after it died, queued behind 10
-      .exec(1, 5, 1)                      // not the head, but older than the head
-      .exec(1, 10, 100);                  // before S 'Q': outside the gate
+      .add(1, 5, Side::Bid, 1, 10000)     // A5 day-wide: 5 again after it died, ahead of 10 again
+      .exec(1, 10, 1)                     // A1: 5 is the smallest live ref, yet 10 fills
+      .exec(1, 5, 1);
   const Facts f = feed.run();
 
   CHECK_EQ(f.refs_issued, u64(4));
   CHECK_EQ(f.refs_non_increasing, u64(3));
   CHECK(f.first_non_increasing.has_value());
-  CHECK_EQ(f.first_non_increasing->frame, u64(1));
+  CHECK_EQ(f.first_non_increasing->frame, u64(3));
   CHECK_EQ(f.first_non_increasing->ref, u64(5));
   CHECK_EQ(f.first_non_increasing->prev_max, u64(10));
   CHECK_EQ(f.refs_reused, u64(2));
   CHECK_EQ(f.refs_non_increasing_in_locate, u64(3));
-  CHECK_EQ(f.level_appends, u64(3));
-  CHECK_EQ(f.level_fifo_inversions, u64(2));
-  CHECK_EQ(f.first_fifo_inversion->ref, u64(5));
-  CHECK_EQ(f.first_fifo_inversion->prev_max, u64(10));
+  CHECK_EQ(f.level_inserts, u64(3));
+  CHECK_EQ(f.level_non_tail_inserts, u64(2));
+  CHECK_EQ(f.first_non_tail_insert->ref, u64(5));
+  CHECK_EQ(f.first_non_tail_insert->prev_max, u64(10));
   CHECK_EQ(f.violations.duplicate_ref, u64(1));
   CHECK_EQ(f.violations.wrong_locate, u64(1));
   CHECK_EQ(f.violations.total(), u64(2));
   CHECK_EQ(f.rejected, u64(2));
   CHECK_EQ(f.exec_all, u64(2));
   CHECK_EQ(f.exec_all_at_head, u64(1));
-  CHECK_EQ(f.exec_behind_younger_head, u64(1));
-  CHECK_EQ(f.exec_all_at_min_ref, u64(2));
-  CHECK_EQ(f.exec_gated.execs, u64(0));
+  CHECK_EQ(f.exec_behind_younger_head, u64(0));
+  CHECK_EQ(f.exec_all_at_min_ref, u64(1));
+  CHECK(f.exec_gated == (ExecModel{2, 1}));
+  CHECK_EQ(f.exec_gated_at_min_ref, u64(1));
+  CHECK_EQ(f.first_off_model->frame, u64(8));
+  CHECK_EQ(f.first_off_model->ref, u64(10));
+  CHECK_EQ(f.first_off_model->prev_max, u64(5));
   CHECK(f.reconciles);
 
   const auto t = findings(f);
@@ -217,6 +249,7 @@ void histogram_bounds() {
 
 int main() {
   clean_day();
+  older_ref_keeps_priority();
   broken_day();
   histogram_bounds();
 }

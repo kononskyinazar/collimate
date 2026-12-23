@@ -5,7 +5,7 @@ using V = std::vector<u64>;
 
 static constexpr u16 L = 2;
 
-static void add_appends_at_tail() {
+static void add_with_newest_ref_appends_at_tail() {
   Book b(4);
   CHECK(b.add(L, 10, Side::Bid, 100, 5000));
   CHECK(b.add(L, 11, Side::Bid, 200, 5000));
@@ -150,7 +150,7 @@ static void empty_level_is_collected_and_top_falls_through() {
   CHECK(b.level(L, Side::Bid, 5000) == (LevelView{1, 3, 3}));
 }
 
-static void replace_same_price_goes_to_tail_of_same_level() {
+static void replace_same_price_with_newest_ref_goes_to_tail() {
   Book b(4);
   CHECK(b.add(L, 1, Side::Ask, 100, 9000));
   CHECK(b.add(L, 2, Side::Ask, 200, 9000));
@@ -193,14 +193,84 @@ static void replace_to_new_price_inherits_side_and_locate() {
   CHECK(b.top(L, Side::Bid) == (Top{8000, 100}));
 }
 
+// Priority is the ref, so the same ref goes back to the same place.
 static void replace_onto_same_ref_is_remove_then_add() {
   Book b(4);
   CHECK(b.add(L, 1, Side::Bid, 100, 5000));
   CHECK(b.add(L, 2, Side::Bid, 100, 5000));
   CHECK(b.replace(L, 1, 1, 30, 5000));
   settled(b);
-  CHECK(queue_at(b, L, Side::Bid, 5000) == (V{2, 1}));
-  CHECK(b.level(L, Side::Bid, 5000) == (LevelView{130, 2, 1}));
+  CHECK(queue_at(b, L, Side::Bid, 5000) == (V{1, 2}));
+  CHECK(b.level(L, Side::Bid, 5000) == (LevelView{130, 1, 2}));
+  CHECK_EQ(b.shares().replaced, u64{100});
+}
+
+static void add_with_older_ref_lands_mid_queue() {
+  Book b(4);
+  CHECK(b.add(L, 10, Side::Ask, 100, 5000));
+  CHECK(b.add(L, 20, Side::Ask, 100, 5000));
+  CHECK(b.add(L, 30, Side::Ask, 100, 5000));
+  CHECK(b.add(L, 15, Side::Ask, 7, 5000));
+  settled(b);
+  CHECK(queue_at(b, L, Side::Ask, 5000) == (V{10, 15, 20, 30}));
+  CHECK(b.level(L, Side::Ask, 5000) == (LevelView{307, 10, 30}));
+  CHECK(b.links(15) == (Links{10, 20, 5000, L, Side::Ask, true}));
+  CHECK(b.links(10) == (Links{0, 15, 5000, L, Side::Ask, true}));
+  CHECK(b.links(20) == (Links{15, 30, 5000, L, Side::Ask, true}));
+  CHECK(b.sink().deltas.back() == (Delta{15, 5000, 0, 7, L, Side::Ask}));
+  CHECK(b.add(L, 25, Side::Ask, 1, 5000));
+  CHECK(queue_at(b, L, Side::Ask, 5000) == (V{10, 15, 20, 25, 30}));
+  settled(b);
+}
+
+static void add_with_oldest_ref_lands_at_head() {
+  Book b(4);
+  CHECK(b.add(L, 10, Side::Bid, 100, 5000));
+  CHECK(b.add(L, 20, Side::Bid, 100, 5000));
+  CHECK(b.add(L, 5, Side::Bid, 50, 5000));
+  settled(b);
+  CHECK(queue_at(b, L, Side::Bid, 5000) == (V{5, 10, 20}));
+  CHECK(b.level(L, Side::Bid, 5000) == (LevelView{250, 5, 20}));
+  CHECK(b.links(5) == (Links{0, 10, 5000, L, Side::Bid, true}));
+  CHECK(b.top(L, Side::Bid) == (Top{5000, 250}));
+  CHECK(b.add(L, 4, Side::Bid, 1, 4900));
+  CHECK(b.level(L, Side::Bid, 4900) == (LevelView{1, 4, 4}));
+  settled(b);
+}
+
+static void replace_to_ref_older_than_tail_lands_by_ref() {
+  Book b(4);
+  CHECK(b.add(L, 10, Side::Ask, 100, 9000));
+  CHECK(b.add(L, 30, Side::Ask, 100, 9000));
+  CHECK(b.add(L, 40, Side::Ask, 100, 9100));
+  CHECK(b.replace(L, 40, 20, 60, 9000));
+  settled(b);
+  CHECK(b.level(L, Side::Ask, 9100) == LevelView{});
+  CHECK(queue_at(b, L, Side::Ask, 9000) == (V{10, 20, 30}));
+  CHECK(b.links(20) == (Links{10, 30, 9000, L, Side::Ask, true}));
+  CHECK(b.replace(L, 30, 5, 1, 9000));
+  settled(b);
+  CHECK(queue_at(b, L, Side::Ask, 9000) == (V{5, 10, 20}));
+  CHECK(b.level(L, Side::Ask, 9000) == (LevelView{161, 5, 20}));
+  CHECK_EQ(b.shares().replaced, u64{200});
+}
+
+static void exec_at_head_follows_ref_priority() {
+  Book b(4);
+  b.set_continuous_trading(true);
+  CHECK(b.add(L, 10, Side::Bid, 100, 5000));
+  CHECK(b.add(L, 20, Side::Bid, 100, 5000));
+  CHECK(b.add(L, 5, Side::Bid, 100, 5000));
+  CHECK(b.exec(L, 10, 1, 1));
+  CHECK(b.exec_model() == (ExecModel{1, 0}));
+  CHECK(b.exec(L, 5, 100, 2));
+  CHECK(b.exec_model() == (ExecModel{2, 1}));
+  CHECK(b.add(L, 15, Side::Bid, 100, 5000));
+  CHECK(b.exec(L, 10, 99, 3));
+  CHECK(b.exec_model() == (ExecModel{3, 2}));
+  CHECK(b.exec(L, 15, 100, 4));
+  CHECK(b.exec_model() == (ExecModel{4, 3}));
+  settled(b);
 }
 
 static void dead_ref_may_be_added_again() {
@@ -269,7 +339,7 @@ static void reconciliation_tracks_every_flow() {
 }
 
 int main() {
-  add_appends_at_tail();
+  add_with_newest_ref_appends_at_tail();
   top_is_best_price_per_side_and_locate();
   crossed_book_is_accepted();
   exec_partial_fills_at_resting_price_and_keeps_position();
@@ -278,10 +348,14 @@ int main() {
   cancel_reduces_and_to_zero_removes();
   delete_removes_middle_and_relinks();
   empty_level_is_collected_and_top_falls_through();
-  replace_same_price_goes_to_tail_of_same_level();
+  replace_same_price_with_newest_ref_goes_to_tail();
   replace_sole_order_at_same_price_keeps_the_level();
   replace_to_new_price_inherits_side_and_locate();
   replace_onto_same_ref_is_remove_then_add();
+  add_with_older_ref_lands_mid_queue();
+  add_with_oldest_ref_lands_at_head();
+  replace_to_ref_older_than_tail_lands_by_ref();
+  exec_at_head_follows_ref_priority();
   dead_ref_may_be_added_again();
   nothing_moves_forward();
   exec_at_head_counts_only_continuous_e_on_the_head();
