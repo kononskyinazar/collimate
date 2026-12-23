@@ -50,6 +50,7 @@ foreach(src IN LISTS COLLIMATE_APPS)
   target_link_libraries(${name} PRIVATE collimate)
 endforeach()
 add_test(NAME stats_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/stats_cli.sh $<TARGET_FILE:stats>)
+add_test(NAME replay_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/replay_cli.sh $<TARGET_FILE:replay>)
 
 if(COLLIMATE_FUZZ)
   file(GLOB COLLIMATE_FUZZERS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/fuzz/*.cpp)

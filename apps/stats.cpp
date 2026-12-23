@@ -2,10 +2,7 @@
 //   stats [--no-residency] FILE
 //   stats --window BYTES FILE    A9 only, on the first BYTES of FILE
 //   stats --manifest FILE        one data/MANIFEST.tsv row body, for scripts/fetch.sh
-#include <fcntl.h>
-#include <sys/mman.h>
 #include <sys/resource.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <libproc.h>
@@ -14,47 +11,17 @@
 
 #include <chrono>
 #include <cstdio>
-#include <cstring>
 #include <format>
 #include <optional>
 #include <string>
 
+#include "collimate/mapping.hpp"
 #include "collimate/stats.hpp"
 
 using namespace collimate;
 namespace st = collimate::stats;
 
 namespace {
-
-class Mapping {
- public:
-  explicit Mapping(const char* path) {
-    const int fd = ::open(path, O_RDONLY);
-    struct stat sb{};
-    if (fd < 0 || ::fstat(fd, &sb) != 0) fail(path);
-    n_ = static_cast<std::size_t>(sb.st_size);
-    if (n_ != 0) {
-      void* p = ::mmap(nullptr, n_, PROT_READ, MAP_SHARED, fd, 0);
-      if (p == MAP_FAILED) fail(path);
-      p_ = static_cast<const std::byte*>(p);
-    }
-    ::close(fd);
-  }
-  ~Mapping() {
-    if (p_) ::munmap(const_cast<std::byte*>(p_), n_);
-  }
-  Mapping(const Mapping&) = delete;
-  Mapping& operator=(const Mapping&) = delete;
-  wire::Bytes bytes() const noexcept { return {p_, n_}; }
-
- private:
-  [[noreturn]] static void fail(const char* path) {
-    std::fprintf(stderr, "stats: %s: %s\n", path, std::strerror(errno));
-    std::exit(2);
-  }
-  const std::byte* p_ = nullptr;
-  std::size_t n_ = 0;
-};
 
 // Whole frames within `limit` bytes. Bytes past the limit are never read; a
 // decode error inside it keeps the whole input, so the replay reaches it and fails.
