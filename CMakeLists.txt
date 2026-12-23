@@ -22,7 +22,6 @@ endif()
 
 enable_testing()
 
-# Every tests/*_test.cpp is one executable and one CTest case.
 file(GLOB COLLIMATE_TESTS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/tests/*_test.cpp)
 foreach(src IN LISTS COLLIMATE_TESTS)
   get_filename_component(name ${src} NAME_WE)
@@ -31,7 +30,6 @@ foreach(src IN LISTS COLLIMATE_TESTS)
   add_test(NAME ${name} COMMAND ${name} WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 endforeach()
 
-# Every apps/*.cpp is one executable; apps/*_mac.cpp only on Apple.
 file(GLOB COLLIMATE_APPS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/apps/*.cpp)
 foreach(src IN LISTS COLLIMATE_APPS)
   get_filename_component(name ${src} NAME_WE)
@@ -42,7 +40,6 @@ foreach(src IN LISTS COLLIMATE_APPS)
   target_link_libraries(${name} PRIVATE collimate)
 endforeach()
 
-# Every fuzz/*.cpp is one libFuzzer target.
 if(COLLIMATE_FUZZ)
   file(GLOB COLLIMATE_FUZZERS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/fuzz/*.cpp)
   foreach(src IN LISTS COLLIMATE_FUZZERS)

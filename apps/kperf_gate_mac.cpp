@@ -115,7 +115,6 @@ struct Sample {
   Counts d;
 };
 
-// Without a session this is the time-only fallback.
 template <class F>
 Sample sample(const pmu::Session* s, F&& work) {
   Counts a{}, b{};
@@ -218,7 +217,6 @@ int run(const pmu::Session* s) {
   if (!s) {
     std::printf("\ntime-only fallback (no counters)\n%-34s %12s %10s\n", "workload", "units", "ns/unit");
     for (const auto& r : rows) std::printf("%-34s %12llu %10s\n", r.name.c_str(), static_cast<unsigned long long>(r.units), milli(r.s.ns, r.units).c_str());
-    // Assumes a 1-cycle dependent add, so the 8-add chain bounds each iteration.
     std::printf("implied clock if add latency is 1 cycle: %s GHz (inferred, not measured)\n",
                 milli(8 * add_iters, rows[0].s.ns).c_str());
     return 2;

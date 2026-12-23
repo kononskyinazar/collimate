@@ -198,7 +198,7 @@ class Session {
     return std::unexpected(Error{std::move(step), rc, err, std::move(detail)});
   }
   std::unexpected<Error> kpep_fail(const char* step, int rc, std::string what = {}) const {
-    std::string d = kpep_strerror ? kpep_strerror(rc) : "";
+    std::string d = kpep_strerror(rc);
     return fail(step, rc, what.empty() ? d : what + ": " + d);
   }
   template <class Call>

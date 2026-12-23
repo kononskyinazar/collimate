@@ -253,8 +253,6 @@ struct DirectListing : Message<'O', 48> {
 #undef COLLIMATE_WIRE_PRINTABLE
 #undef COLLIMATE_WIRE_SIDE
 
-// The registry: every message type, once. It generates the dispatch switch,
-// the Consumer concept and `specs`.
 #define COLLIMATE_WIRE_MESSAGES(X)                                                         \
   X(SystemEvent) X(StockDirectory) X(TradingAction) X(RegSho) X(ParticipantPosition)       \
   X(MwcbDecline) X(MwcbStatus) X(IpoQuotingPeriod) X(LuldCollar) X(OperationalHalt)        \

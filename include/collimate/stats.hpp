@@ -154,7 +154,6 @@ class RingSim {
 
  private:
   u32& slot(u64 ref) noexcept { return slot_[static_cast<std::size_t>(ref & ((u64(1) << k_) - 1))]; }
-  // Refs are < 2^34 (the reuse bitset bound), so ref >> k + 1 fits a u32.
   u32 tag(u64 ref) const noexcept { return static_cast<u32>((ref >> k_) + 1); }
 
   unsigned k_;
@@ -289,9 +288,6 @@ struct Facts {
   std::optional<Residency> residency;
 };
 
-// The wire consumer: control messages update the gate and symbol table, book
-// messages are recorded and then projected onto V0Book. A v0 rejection is
-// counted and the scan goes on (v0 rejections are no-ops).
 class Analyzer {
  public:
   Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), last_ref_(kLocates) {
@@ -546,8 +542,6 @@ inline Facts analyze(wire::Bytes bytes) {
   return f;
 }
 
-// ---- the table ----
-
 enum class Verdict : u8 { pass, fail, info, unmeasured };
 
 inline std::string_view name(Verdict v) noexcept {
@@ -571,7 +565,7 @@ struct Finding {
 inline u64 ppm(u64 part, u64 whole) noexcept { return whole ? part * 1'000'000 / whole : 0; }
 
 inline std::string pct(u64 part, u64 whole) {
-  const u64 x = whole ? part * 1'000'000 / whole : 0;
+  const u64 x = ppm(part, whole);
   return std::format("{}.{:04}%", x / 10000, x % 10000);
 }
 
