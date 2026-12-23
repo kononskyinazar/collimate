@@ -124,11 +124,12 @@ int main(int argc, char** argv) {
         if ((ci == cuts.size() && ti == tcuts.size()) || bytes.size() - pos < 2) break;
         const std::size_t len = (std::size_t(std::uint8_t(bytes[pos])) << 8) | std::uint8_t(bytes[pos + 1]);
         if (len == 0 || len > bytes.size() - pos - 2) break;
-        if (ti < tcuts.size() && len >= 11 && itch::wire::u48(&bytes[pos + 7]) >= tcuts[ti]) {
+        while (ti < tcuts.size() && len >= 11 && itch::wire::u48(&bytes[pos + 7]) >= tcuts[ti]) {
             std::fprintf(stderr, "time cut %llu -> frame %llu\n", (U64)tcuts[ti], (U64)d.frame);
             d.snapshot(syms, all);
             ++ti;
         }
+        if (ci == cuts.size() && ti == tcuts.size()) break;
         const auto r = itch::parse(bytes.subspan(pos, 2 + len), d);
         unknown += r.unknown + r.malformed;
         pos += 2 + len;
