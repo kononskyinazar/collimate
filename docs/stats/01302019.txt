@@ -4,7 +4,8 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   types         INFO       per-type frame histogram
   A1            PASS       NASDAQ priority within a level is ascending ref: every gated E hits the smallest live ref of its level, which is v0's head
   A2            PASS       displayed A/F/U prices >= $1 are whole-cent
-  A3            FAIL       most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)
+  A3            FAIL       most removals are within 2^k book adds of their add (k = 22)
+  A3-ring       FAIL       most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)
   A4            PASS       max level total < 2^32
   A5            PASS       no duplicate refs in a day
   A6            PASS       E/C/X/D/U locate equals the order's locate
@@ -78,55 +79,20 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a2.whole_cent_ppm                    1000000
   - 100.0000% of prices >= $1 are whole-cent
 
-[A3] FAIL: most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)
-  a3.k_99                              25
-  a3.k_999                             0
+[A3] FAIL: most removals are within 2^k book adds of their add (k = 22)
   a3.removal_k_99                      25
   a3.removal_k_999                     0
-  a3.k16.ring_hit_ppm                  744023
   a3.k16.removals_within_ppm           760802
-  a3.k16.evictions                     49125642
-  a3.k16.peak_spill                    1721051
-  a3.k17.ring_hit_ppm                  812661
   a3.k17.removals_within_ppm           829755
-  a3.k17.evictions                     35902386
-  a3.k17.peak_spill                    1705992
-  a3.k18.ring_hit_ppm                  871420
   a3.k18.removals_within_ppm           887286
-  a3.k18.evictions                     24595289
-  a3.k18.peak_spill                    1684072
-  a3.k19.ring_hit_ppm                  915129
   a3.k19.removals_within_ppm           925811
-  a3.k19.evictions                     16210509
-  a3.k19.peak_spill                    1658610
-  a3.k20.ring_hit_ppm                  944126
   a3.k20.removals_within_ppm           951125
-  a3.k20.evictions                     10673766
-  a3.k20.peak_spill                    1624837
-  a3.k21.ring_hit_ppm                  963029
   a3.k21.removals_within_ppm           967613
-  a3.k21.evictions                     7076494
-  a3.k21.peak_spill                    1577741
-  a3.k22.ring_hit_ppm                  975258
   a3.k22.removals_within_ppm           978369
-  a3.k22.evictions                     4752076
-  a3.k22.peak_spill                    1520985
-  a3.k23.ring_hit_ppm                  983003
   a3.k23.removals_within_ppm           984577
-  a3.k23.evictions                     3280874
-  a3.k23.peak_spill                    1470866
-  a3.k24.ring_hit_ppm                  987476
   a3.k24.removals_within_ppm           988575
-  a3.k24.evictions                     2433098
-  a3.k24.peak_spill                    1417178
-  a3.k25.ring_hit_ppm                  990387
   a3.k25.removals_within_ppm           990708
-  a3.k25.evictions                     1879614
-  a3.k25.peak_spill                    1342110
-  a3.k26.ring_hit_ppm                  992350
   a3.k26.removals_within_ppm           992368
-  a3.k26.evictions                     1504798
-  a3.k26.peak_spill                    1220767
   a3.removals                          191919099
   a3.issue_distance_p50                6591
   a3.issue_distance_p99                25690111
@@ -136,11 +102,49 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a3.span_p99                          48758783
   a3.span_p999                         327155711
   a3.span_max                          329176402
-  - ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill
-  - verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; the removal fractions below are SPEC A3's wording and do not change the verdict
-  - k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)
-  - issue distance = number of orders the book added after this order's add and before its removal (A, F, U-new; >= 0, so no absolute value is needed); removals_within = exact share of removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k with >= 99% / 99.9% within (0 = none)
+  - verdict: PASS iff a3.k22.removals_within_ppm >= 990000; UNMEASURED with no removal. A3-ring is the ring's own speed gate
+  - issue distance = number of orders the book added after this order's add and before its removal (A, F, U-new; >= 0, so no absolute value is needed); removals_within = exact share of removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k in 16..26 with >= 99% / 99.9% within (0 = none)
   - span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric only if refs increase day-wide (a1.non_increasing = 0), kept for reference; quantiles are bucket upper bounds
+
+[A3-ring] FAIL: most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)
+  a3.k_99                              25
+  a3.k_999                             0
+  a3.k16.ring_hit_ppm                  744023
+  a3.k16.evictions                     49125642
+  a3.k16.peak_spill                    1721051
+  a3.k17.ring_hit_ppm                  812661
+  a3.k17.evictions                     35902386
+  a3.k17.peak_spill                    1705992
+  a3.k18.ring_hit_ppm                  871420
+  a3.k18.evictions                     24595289
+  a3.k18.peak_spill                    1684072
+  a3.k19.ring_hit_ppm                  915129
+  a3.k19.evictions                     16210509
+  a3.k19.peak_spill                    1658610
+  a3.k20.ring_hit_ppm                  944126
+  a3.k20.evictions                     10673766
+  a3.k20.peak_spill                    1624837
+  a3.k21.ring_hit_ppm                  963029
+  a3.k21.evictions                     7076494
+  a3.k21.peak_spill                    1577741
+  a3.k22.ring_hit_ppm                  975258
+  a3.k22.evictions                     4752076
+  a3.k22.peak_spill                    1520985
+  a3.k23.ring_hit_ppm                  983003
+  a3.k23.evictions                     3280874
+  a3.k23.peak_spill                    1470866
+  a3.k24.ring_hit_ppm                  987476
+  a3.k24.evictions                     2433098
+  a3.k24.peak_spill                    1417178
+  a3.k25.ring_hit_ppm                  990387
+  a3.k25.evictions                     1879614
+  a3.k25.peak_spill                    1342110
+  a3.k26.ring_hit_ppm                  992350
+  a3.k26.evictions                     1504798
+  a3.k26.peak_spill                    1220767
+  - ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill
+  - verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; UNMEASURED with no live lookup
+  - k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)
 
 [A4] PASS: max level total < 2^32
   a4.max_level_qty                     4822255
@@ -172,25 +176,25 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a7.live_orders_eof                   0
   a7.live_levels_eof                   0
   a7.policy.peak_overflow_W64          3142
-  a7.policy.recenters_W64              3481044
+  a7.policy.recenters_W64              3481345
   a7.lower_bound.peak_overflow_W64     3138
   a7.policy.peak_overflow_W128         3119
-  a7.policy.recenters_W128             1922043
+  a7.policy.recenters_W128             1922283
   a7.lower_bound.peak_overflow_W128    3111
   a7.policy.peak_overflow_W256         3079
-  a7.policy.recenters_W256             1063454
+  a7.policy.recenters_W256             1063649
   a7.lower_bound.peak_overflow_W256    3074
   a7.policy.peak_overflow_W512         3050
-  a7.policy.recenters_W512             826352
+  a7.policy.recenters_W512             826493
   a7.lower_bound.peak_overflow_W512    3044
   a7.policy.peak_overflow_W1024        2988
-  a7.policy.recenters_W1024            110757
+  a7.policy.recenters_W1024            110899
   a7.lower_bound.peak_overflow_W1024   2982
   a7.policy.peak_overflow_W2048        2973
-  a7.policy.recenters_W2048            66577
+  a7.policy.recenters_W2048            66687
   a7.lower_bound.peak_overflow_W2048   2927
   a7.policy.peak_overflow_W4096        2857
-  a7.policy.recenters_W4096            49782
+  a7.policy.recenters_W4096            49798
   a7.lower_bound.peak_overflow_W4096   2797
   - peak levels on one side: AMZN(381)
   - W=64 overflow peak at AMZN(381) (policy), AMZN(381) (lower bound)
@@ -200,7 +204,7 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   - W=1024 overflow peak at AMZN(381) (policy), AMZN(381) (lower bound)
   - W=2048 overflow peak at AMZN(381) (policy), AMZN(381) (lower bound)
   - W=4096 overflow peak at AMZN(381) (policy), AMZN(381) (lower bound)
-  - policy = SPEC 5.4 replayed per (locate, side, W): the window is W whole-cent ticks from an anchor; when the best whole-cent level leaves it, the anchor moves so that level sits at tick W/8, and otherwise the anchor stays. overflow = whole-cent levels outside the window plus all non-whole-cent levels. recenters count anchor moves, not a side's first anchoring
+  - policy = SPEC 5.4 replayed per (locate, side, W): the window is W whole-cent ticks from an anchor; when the side's best leaves it, the anchor moves so the best's tick sits at tick W/8, and otherwise the anchor stays. A non-whole-cent best moves the anchor too, from the nearest whole-cent price at or better than it (ask rounds down, bid rounds up), and its level stays in overflow. overflow = whole-cent levels outside the window plus all non-whole-cent levels. recenters count anchor moves, not a side's first anchoring
   - lower_bound = the same count with the window starting at the best whole-cent level on every update; no anchor that keeps that level in the window overflows less
   - peaks are over the day and all sides, re-measured whenever a level appears or vanishes
 
@@ -235,7 +239,7 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a8.improves_best                     20034035
   a8.excluded_sub_penny                718627
   a8.excluded_empty_side               86903
-  - distance = ceil((key(px) - best_key)/100) ticks of $0.01 against the side's best before the message, 0 when at or better than best; whole-cent prices on a non-empty side only
+  - distance = ceil((key(px) - best_key)/100) ticks of $0.01 against the side's best before the message, 0 when at or better than best; whole-cent prices of accepted A/F/U on a non-empty side only
   - W_rule = smallest pow2 in 64..4096 with >= 99.9% of distances < W (0 = none); a8.W clamps to 4096 as SPEC 5.4 says; continuous = the exec_at_head gate held for the stock
 
 [A9] FAIL: the full day stays resident during scan + v0 replay (PROVISIONAL until W4)
@@ -248,8 +252,8 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a9.pretouch_major_faults             686395
   a9.pretouch_pageins                  686395
   a9.pretouch_diskio_bytesread         11245883392
-  a9.pretouch_ms                       9171
-  a9.replay_ms                         87645
+  a9.pretouch_ms                       8764
+  a9.replay_ms                         93565
   a9.replay_frames                     368366634
   a9.replay_complete                   1
   a9.replay_rejected                   0
@@ -261,8 +265,8 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   a9.largest_clean_frames              0
   a9.largest_clean_first_byte          0
   a9.largest_clean_bytes               0
-  a9.peak_rss_bytes                    5298290688
-  a9.resident_bytes_after              4860952576
+  a9.peak_rss_bytes                    5347819520
+  a9.resident_bytes_after              4274454528
   - PASS needs every counter read to succeed, a nonempty replay that decodes to the end with no rejected book message, and all three replay deltas 0; a failed read or an empty replay is UNMEASURED, an incomplete or rejected replay FAIL
   - deltas across the replay only, after a read of one byte per page of the measured bytes
   - largest clean window = longest run of consecutive chunks with all three deltas 0
@@ -310,7 +314,7 @@ collimate stats: data/01302019.NASDAQ_ITCH50
   - gate: an accepted E counts iff market hours are open (last S event 'Q', until 'M') and its locate's last H trading state is 'T' and no NASDAQ (market 'Q') operational halt is active
 
 [runtime] INFO: wall time of this run
-  runtime.stats_pass_ms                220899
-  runtime.stats_pass_ns_per_frame      599
-  runtime.v0_replay_ns_per_frame       237
+  runtime.stats_pass_ms                234071
+  runtime.stats_pass_ns_per_frame      635
+  runtime.v0_replay_ns_per_frame       253
   - stats pass = scan + V0Book + collectors; v0 replay = scan + V0Book (the A9 phase)

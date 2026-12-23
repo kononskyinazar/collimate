@@ -120,18 +120,21 @@ struct SideLevels {
     return overflow_at(whole.front(), w);
   }
 
-  // SPEC 5.4 anchor policy for one W: when the best whole-cent level is
-  // outside [anchor, anchor + W ticks), move the anchor so it sits at W/8.
-  // Non-whole-cent levels never enter the window, so they do not move it.
-  // Returns whether an existing anchor moved (a first anchoring is not a
-  // recenter).
+  // SPEC 5.4 anchor policy for one W: when the side's best is outside
+  // [anchor, anchor + W ticks), move the anchor so the best's tick sits at
+  // W/8. A non-whole-cent best stays in overflow, but it is the side's best:
+  // its tick is the nearest whole-cent price at or better than it, so it lies
+  // inside the new window. Returns whether an existing anchor moved (a first
+  // anchoring is not a recenter).
   static constexpr i64 kUnanchored = std::numeric_limits<i64>::min();
-  bool recenter(i64& anchor, u32 w) const noexcept {
-    if (whole.empty()) return false;
-    const i64 best_key = whole.front();
-    if (anchor != kUnanchored && best_key >= anchor && best_key < anchor + i64(w) * kCent) return false;
+  bool recenter(i64& anchor, u32 w, Side s) const noexcept {
+    if (empty()) return false;
+    const u32 best_key = best();
+    if (anchor != kUnanchored && i64(best_key) >= anchor && i64(best_key) < anchor + i64(w) * kCent) return false;
+    const u32 px = key_of(s, best_key);  // key_of is its own inverse
+    const u32 tick = s == Side::Ask ? px / kCent * kCent : (px + kCent - 1) / kCent * kCent;
     const bool moved = anchor != kUnanchored;
-    anchor = best_key - i64(w / 8) * kCent;
+    anchor = i64(key_of(s, tick)) - i64(w / 8) * kCent;
     return moved;
   }
   // Levels outside the window [anchor, anchor + W ticks) in key space.
@@ -285,7 +288,7 @@ struct Facts {
   bool reuse_exact = true;
   std::optional<RefStep> first_non_increasing;
 
-  // A2: A/F/U prices (U only when its old ref is live)
+  // A2: prices of A/F/U the book accepted
   u64 priced = 0, priced_ge_dollar = 0, priced_ge_dollar_whole = 0;
 
   // A3: the ring itself, per k. At each removal (D, E/C/X to zero, U-old):
@@ -307,7 +310,7 @@ struct Facts {
   std::array<u64, kWindows.size()> policy_peak_overflow{}, policy_recenters{};  // SPEC 5.4 anchor policy
   std::array<u16, kWindows.size()> policy_peak_overflow_loc{};
 
-  // A8: whole-cent A/F/U prices against the side's best before the message
+  // A8: whole-cent accepted A/F/U prices against the side's best before the message
   Histogram distance, distance_continuous;
   u64 dist_sub_penny = 0, dist_empty_side = 0, dist_improves = 0;
 
@@ -397,13 +400,18 @@ class Analyzer {
     const u16 loc = m.locate();
     if constexpr (std::same_as<M, wire::AddOrder> || std::same_as<M, wire::AddOrderMpid>) {
       issue(loc, m.ref(), M::tag, frame, m.timestamp());
-      priced(loc, m.side(), m.price());
-      return inserted(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
+      const PricePoint p = price_point(loc, m.side(), m.price());
+      const bool ok = inserted(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
+      if (ok) priced(p);
+      return ok;
     } else if constexpr (std::same_as<M, wire::OrderReplace>) {
       lookup(m.ref());
       issue(loc, m.new_ref(), M::tag, frame, m.timestamp());
-      if (const Links o = book_.links(m.ref()); o.live && o.locate == loc) priced(loc, o.side, m.price());
-      return inserted(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
+      const Links o = book_.links(m.ref());
+      const PricePoint p = price_point(loc, o.side, m.price());
+      const bool ok = inserted(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
+      if (ok) priced(p);
+      return ok;
     }
     lookup(m.ref());
     if constexpr (std::same_as<M, wire::OrderExecuted>) {
@@ -484,25 +492,35 @@ class Analyzer {
     seen_[w] |= bit;
   }
 
-  void priced(u16 loc, Side s, u32 px) {
+  // An A/F/U price and its side's best before the book applies the message;
+  // A2 and A8 count it only once the book accepts the message.
+  struct PricePoint {
+    u16 loc;
+    u32 px, key;
+    std::optional<u32> best;
+  };
+  PricePoint price_point(u16 loc, Side s, u32 px) const {
+    const SideLevels& L = sides_[loc][static_cast<std::size_t>(s)];
+    return {loc, px, key_of(s, px), L.empty() ? std::nullopt : std::optional(L.best())};
+  }
+
+  void priced(const PricePoint& p) {
     ++f_.priced;
-    if (px >= kDollar) {
+    if (p.px >= kDollar) {
       ++f_.priced_ge_dollar;
-      f_.priced_ge_dollar_whole += px % kCent == 0;
+      f_.priced_ge_dollar_whole += p.px % kCent == 0;
     }
-    if (px % kCent != 0) {
+    if (p.px % kCent != 0) {
       ++f_.dist_sub_penny;
       return;
     }
-    const SideLevels& L = sides_[loc][static_cast<std::size_t>(s)];
-    if (L.empty()) {
+    if (!p.best) {
       ++f_.dist_empty_side;
       return;
     }
-    const u32 best = L.best(), key = key_of(s, px);
-    f_.dist_improves += key < best;
-    f_.distance.add(ticks_from_best(best, key));
-    if (gate_.continuous(loc)) f_.distance_continuous.add(ticks_from_best(best, key));
+    f_.dist_improves += p.key < *p.best;
+    f_.distance.add(ticks_from_best(*p.best, p.key));
+    if (gate_.continuous(p.loc)) f_.distance_continuous.add(ticks_from_best(*p.best, p.key));
   }
 
   void on_delta(const Delta& d) {
@@ -567,7 +585,7 @@ class Analyzer {
           f_.peak_overflow[w] = o;
           f_.peak_overflow_loc[w] = loc;
         }
-        f_.policy_recenters[w] += L.recenter(anchor[w], kWindows[w]);
+        f_.policy_recenters[w] += L.recenter(anchor[w], kWindows[w], s);
         if (const u64 o = L.overflow_at(anchor[w], kWindows[w]); o > f_.policy_peak_overflow[w]) {
           f_.policy_peak_overflow[w] = o;
           f_.policy_peak_overflow_loc[w] = loc;
@@ -718,31 +736,19 @@ inline std::vector<Finding> findings(const Facts& f) {
     r.notes.push_back(std::format("{} of prices >= $1 are whole-cent", pct(w, n)));
   }
   {
-    auto hit_k = [&](u64 num, u64 den) -> unsigned {
-      for (const RingFacts& g : f.rings)
-        if (g.ring_lookups * den >= num * g.lookups) return g.k;
-      return 0;
-    };
     const Histogram& dist = f.removal_issue_distance;
     auto within_k = [&](u64 num, u64 den) -> unsigned {
+      if (dist.count() == 0) return 0;
       for (unsigned k = kRingMin; k <= kRingMax; ++k)
         if (dist.below(u64(1) << k) * den >= num * dist.count()) return k;
       return 0;
     };
-    const auto def = std::ranges::find(f.rings, kRingDefault, &RingFacts::k);
-    const bool ok = def != f.rings.end() && def->ring_lookups * 100 >= 99 * def->lookups;
-    Finding& r = row("A3", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)", seen(f.live_lookups, ok));
-    r.numbers = {{"a3.k_99", hit_k(99, 100)},
-                 {"a3.k_999", hit_k(999, 1000)},
-                 {"a3.removal_k_99", within_k(99, 100)},
-                 {"a3.removal_k_999", within_k(999, 1000)}};
-    for (const RingFacts& g : f.rings) {
-      r.numbers.push_back({std::format("a3.k{}.ring_hit_ppm", g.k), ppm(g.ring_lookups, g.lookups)});
+    const bool ok = dist.below(u64(1) << kRingDefault) * 100 >= 99 * dist.count();
+    Finding& r = row("A3", "most removals are within 2^k book adds of their add (k = 22)", seen(dist.count(), ok));
+    r.numbers = {{"a3.removal_k_99", within_k(99, 100)}, {"a3.removal_k_999", within_k(999, 1000)}};
+    for (unsigned k = kRingMin; k <= kRingMax; ++k)
       r.numbers.push_back(
-          {std::format("a3.k{}.removals_within_ppm", g.k), ppm(dist.below(u64(1) << g.k), dist.count())});
-      r.numbers.push_back({std::format("a3.k{}.evictions", g.k), g.evictions});
-      r.numbers.push_back({std::format("a3.k{}.peak_spill", g.k), g.peak_spill});
-    }
+          {std::format("a3.k{}.removals_within_ppm", k), ppm(dist.below(u64(1) << k), dist.count())});
     const Histogram& h = f.removal_span;
     r.numbers.insert(r.numbers.end(), {{"a3.removals", dist.count()},
                                        {"a3.issue_distance_p50", dist.quantile(1, 2)},
@@ -753,17 +759,36 @@ inline std::vector<Finding> findings(const Facts& f) {
                                        {"a3.span_p99", h.quantile(99, 100)},
                                        {"a3.span_p999", h.quantile(999, 1000)},
                                        {"a3.span_max", h.max()}});
-    r.notes.push_back("ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live "
-                      "occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill");
-    r.notes.push_back("verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; the removal fractions below are SPEC A3's "
-                      "wording and do not change the verdict");
-    r.notes.push_back("k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)");
+    r.notes.push_back("verdict: PASS iff a3.k22.removals_within_ppm >= 990000; UNMEASURED with no removal. A3-ring "
+                      "is the ring's own speed gate");
     r.notes.push_back("issue distance = number of orders the book added after this order's add and before its "
                       "removal (A, F, U-new; >= 0, so no absolute value is needed); removals_within = exact share of "
-                      "removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k with >= 99% / "
-                      "99.9% within (0 = none)");
+                      "removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k in 16..26 with "
+                      ">= 99% / 99.9% within (0 = none)");
     r.notes.push_back("span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric "
                       "only if refs increase day-wide (a1.non_increasing = 0), kept for reference; quantiles are bucket upper bounds");
+  }
+  {
+    auto hit_k = [&](u64 num, u64 den) -> unsigned {
+      if (f.live_lookups == 0) return 0;
+      for (const RingFacts& g : f.rings)
+        if (g.ring_lookups * den >= num * g.lookups) return g.k;
+      return 0;
+    };
+    const auto def = std::ranges::find(f.rings, kRingDefault, &RingFacts::k);
+    const bool ok = def != f.rings.end() && def->ring_lookups * 100 >= 99 * def->lookups;
+    Finding& r = row("A3-ring", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)",
+                     seen(f.live_lookups, ok));
+    r.numbers = {{"a3.k_99", hit_k(99, 100)}, {"a3.k_999", hit_k(999, 1000)}};
+    for (const RingFacts& g : f.rings) {
+      r.numbers.push_back({std::format("a3.k{}.ring_hit_ppm", g.k), ppm(g.ring_lookups, g.lookups)});
+      r.numbers.push_back({std::format("a3.k{}.evictions", g.k), g.evictions});
+      r.numbers.push_back({std::format("a3.k{}.peak_spill", g.k), g.peak_spill});
+    }
+    r.notes.push_back("ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live "
+                      "occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill");
+    r.notes.push_back("verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; UNMEASURED with no live lookup");
+    r.notes.push_back("k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)");
   }
   {
     Finding& r = row("A4", "max level total < 2^32",
@@ -807,9 +832,11 @@ inline std::vector<Finding> findings(const Facts& f) {
       r.notes.push_back(std::format("W={} overflow peak at {} (policy), {} (lower bound)", kWindows[w],
                                     stock_of(f, f.policy_peak_overflow_loc[w]), stock_of(f, f.peak_overflow_loc[w])));
     r.notes.push_back("policy = SPEC 5.4 replayed per (locate, side, W): the window is W whole-cent ticks from an "
-                      "anchor; when the best whole-cent level leaves it, the anchor moves so that level sits at tick "
-                      "W/8, and otherwise the anchor stays. overflow = whole-cent levels outside the window plus all "
-                      "non-whole-cent levels. recenters count anchor moves, not a side's first anchoring");
+                      "anchor; when the side's best leaves it, the anchor moves so the best's tick sits at tick W/8, "
+                      "and otherwise the anchor stays. A non-whole-cent best moves the anchor too, from the nearest "
+                      "whole-cent price at or better than it (ask rounds down, bid rounds up), and its level stays in "
+                      "overflow. overflow = whole-cent levels outside the window plus all non-whole-cent levels. "
+                      "recenters count anchor moves, not a side's first anchoring");
     r.notes.push_back("lower_bound = the same count with the window starting at the best whole-cent level on every "
                       "update; no anchor that keeps that level in the window overflows less");
     r.notes.push_back("peaks are over the day and all sides, re-measured whenever a level appears or vanishes");
@@ -835,7 +862,7 @@ inline std::vector<Finding> findings(const Facts& f) {
                                        {"a8.excluded_sub_penny", f.dist_sub_penny},
                                        {"a8.excluded_empty_side", f.dist_empty_side}});
     r.notes.push_back("distance = ceil((key(px) - best_key)/100) ticks of $0.01 against the side's best before the "
-                      "message, 0 when at or better than best; whole-cent prices on a non-empty side only");
+                      "message, 0 when at or better than best; whole-cent prices of accepted A/F/U on a non-empty side only");
     r.notes.push_back("W_rule = smallest pow2 in 64..4096 with >= 99.9% of distances < W (0 = none); a8.W clamps to "
                       "4096 as SPEC 5.4 says; continuous = the exec_at_head gate held for the stock");
   }

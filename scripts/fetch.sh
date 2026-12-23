@@ -8,8 +8,9 @@
 # decompressed SHA-256, byte count, frame count and type histogram as one row
 # of data/MANIFEST.tsv. A new row is locked only after the raw file's SHA-256
 # matches a fresh `gzip -dc` of the verified .gz, and the manifest is replaced
-# by an atomic rename. An existing row is verified, never rewritten; any
-# mismatch fails loudly. Safe to rerun.
+# by an atomic rename under a lock, so concurrent runs cannot both add the
+# same day or drop each other's rows. An existing row is verified, never
+# rewritten; any mismatch fails loudly. Safe to rerun.
 #
 # NASDAQ's listing shows a .md5sum per file, but its IIS server answers 404
 # for that extension, so the publisher md5 cannot be checked. The publisher
@@ -38,6 +39,25 @@ remote_bytes() {
   curl -fsSIL --retry 3 "$1" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }'
 }
 manifest_row() { [[ -f $manifest ]] && awk -F'\t' -v d="$1" '$1 == d' "$manifest" || true; }
+
+# mkdir is atomic everywhere, and macOS ships no flock(1).
+lock=$manifest.lock locked='' tmp=''
+cleanup() {
+  if [[ -n $tmp ]]; then rm -f "$tmp"; fi
+  if [[ -n $locked ]]; then rmdir "$lock"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+lock_manifest() {
+  local tries=0
+  until mkdir "$lock" 2>/dev/null; do
+    ((++tries < 60)) || die "$lock held for 60 s; remove it if no fetch is running"
+    sleep 1
+  done
+  locked=1
+}
+unlock_manifest() { rmdir "$lock"; locked=''; }
 
 [[ -x $stats ]] || die "$stats not built (cmake --preset release && cmake --build --preset release)"
 [[ $# -gt 0 ]] || die "usage: scripts/fetch.sh MMDDYYYY [MMDDYYYY ...]"
@@ -92,6 +112,9 @@ for day in "$@"; do
   ((scanned == raw_bytes)) || die "$day: stats scanned $scanned bytes of $raw_bytes"
   line=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$day" "$want" "$raw_bytes" "$sha" "$frames" "$types")
 
+  lock_manifest
+  # Another run may have locked the day since the first read.
+  row=$(manifest_row "$day")
   if [[ -n $row ]]; then
     if [[ $row != "$line" ]]; then
       echo "fetch: $day: MISMATCH against $manifest" >&2
@@ -100,11 +123,15 @@ for day in "$@"; do
     fi
     say "$day: verified against the manifest"
   else
+    tmp=$(mktemp "$manifest.XXXXXX")
     {
       echo "$header"
       { [[ -s $manifest ]] && tail -n +2 "$manifest"; echo "$line"; } | sort
-    } >"$manifest.part"
-    mv "$manifest.part" "$manifest"
+    } >"$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$manifest"
+    tmp=''
     say "$day: locked in the manifest"
   fi
+  unlock_manifest
 done

@@ -90,8 +90,10 @@ u64 memsize() {
   return m;
 }
 
-// The longest whole-frame prefix of at most `limit` bytes.
+// The longest whole-frame prefix of at most `limit` bytes. A budget that
+// covers the file cuts nothing, so a frame truncated at EOF reaches the scan.
 wire::Bytes prefix(wire::Bytes b, u64 limit) {
+  if (limit >= b.size()) return b;
   std::size_t off = 0;
   while (off + 2 <= b.size()) {
     const std::size_t next =
@@ -257,7 +259,8 @@ int main(int argc, char** argv) {
     std::erase_if(table, [](const st::Finding& f) { return f.id != "A9"; });
     print(table, path);
     if (tsv && !write_tsv(table, tsv, path)) return 2;
-    return facts.residency->complete && facts.residency->rejected == 0 ? 0 : 1;
+    const st::Residency& r = *facts.residency;
+    return r.counters_ok && r.frames != 0 && r.complete && r.rejected == 0 ? 0 : 1;
   }
 #endif
 
