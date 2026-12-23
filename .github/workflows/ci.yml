@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# Clang is pinned to the LLVM 18 packages in the Ubuntu 24.04 archive.
+env:
+  CLANG: clang++-18
+
+jobs:
+  gcc-release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14
+      - run: cmake --preset release -DCMAKE_CXX_COMPILER=g++-14
+      - run: cmake --build --preset release
+      - run: ctest --preset release
+
+  clang-sanitize:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-18 libc++-18-dev libc++abi-18-dev libclang-rt-18-dev
+      - run: >
+          cmake --preset dev -DCMAKE_CXX_COMPILER="$CLANG"
+          -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++
+      - run: cmake --build --preset dev
+      - run: ctest --preset dev
+
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-18 libclang-rt-18-dev
+      - run: cmake --preset fuzz -DCMAKE_CXX_COMPILER="$CLANG"
+      - run: cmake --build --preset fuzz --target fuzz_scan
+      - run: python3 scripts/fuzz_seeds.py build/fuzz/seeds
+      - run: |
+          mkdir -p build/fuzz/corpus build/fuzz/artifacts
+          ./build/fuzz/fuzz_scan -max_total_time=60 -print_final_stats=1 \
+            -artifact_prefix=build/fuzz/artifacts/ build/fuzz/corpus build/fuzz/seeds
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: build/fuzz/artifacts/
