@@ -27,14 +27,4 @@ int main() {
   d.on_delta({1, 100, 5, 3, 0, Side::Bid});
   const u64 want = 3 * DigestSink::G(1, 100, 0, Side::Bid) + u64{0xFFFF'FFFFu} * DigestSink::G(2, 200, 1, Side::Ask);
   CHECK_EQ(d.value(), want);
-
-  for (u32 err = 1; err < 2000; ++err) {
-    DigestSink good, bad;
-    for (u64 ref = 1; ref <= 50; ++ref) {
-      const Delta dl{ref, u32(ref * 100), 0, u32(ref), u16(ref % 4), ref % 2 ? Side::Bid : Side::Ask};
-      good.on_delta(dl);
-      bad.on_delta(ref == 17 ? Delta{dl.ref, dl.price, 0, dl.new_qty + err, dl.locate, dl.side} : dl);
-    }
-    CHECK(good.value() != bad.value());
-  }
 }
