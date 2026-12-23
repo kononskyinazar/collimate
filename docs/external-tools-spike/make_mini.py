@@ -1,16 +1,10 @@
-"""Writes a 12-frame synthetic ITCH file: add, same-level add, F add, partial X, partial C, E, U, terminal D."""
-import struct
-import sys
+"""Write a 12-frame synthetic ITCH file: A/F adds, partial X/C/E, U, and terminal Ds."""
+import struct, sys
 
-def hdr(t, ts):
-    return t + struct.pack(">HH", 1, 0) + ts.to_bytes(6, "big")
-
-def frame(b):
-    return struct.pack(">H", len(b)) + b
-
+hdr = lambda t, ts: t + struct.pack(">HH", 1, 0) + ts.to_bytes(6, "big")
 STK = b"AAPL    "
 msgs = [
-    hdr(b"R", 1) + STK + b"Q" + b"N" + struct.pack(">I", 100) + b"N" + b"C" + b"  " + b"P" + b"N" + b"N" + b"1" + b"N" + struct.pack(">I", 0) + b"N",
+    hdr(b"R", 1) + STK + b"QN" + struct.pack(">I", 100) + b"NC  PNN1N" + struct.pack(">I", 0) + b"N",
     hdr(b"A", 2) + struct.pack(">QcI", 1, b"B", 100) + STK + struct.pack(">I", 1000000),
     hdr(b"A", 3) + struct.pack(">QcI", 2, b"B", 200) + STK + struct.pack(">I", 1000000),
     hdr(b"F", 4) + struct.pack(">QcI", 3, b"B", 300) + STK + struct.pack(">I", 1000000) + b"GSCO",
@@ -25,4 +19,4 @@ msgs = [
 ]
 with open(sys.argv[1], "wb") as f:
     for m in msgs:
-        f.write(frame(m))
+        f.write(struct.pack(">H", len(m)) + m)
