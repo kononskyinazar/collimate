@@ -44,7 +44,11 @@ jobs:
         run: |
           clang++-19 -v -std=c++23 -fsyntax-only -x c++ /dev/null 2>&1 | grep -iE "selected gcc|c\+\+/[0-9]"
           printf '#include <version>\n__cpp_concepts __cpp_lib_expected\n' | clang++-19 -std=c++23 -E -P -x c++ - | tail -1
-      - run: cmake --preset fuzz -DCMAKE_CXX_COMPILER=clang++-19
+      - run: |
+          cmake --preset fuzz -DCMAKE_CXX_COMPILER=clang++-19 || {
+            grep -B2 -A40 'HAVE__cpp_lib' build/fuzz/CMakeFiles/CMakeConfigureLog.yaml | tail -80
+            exit 1
+          }
       - run: cmake --build --preset fuzz --target fuzz_scan
       - run: python3 scripts/fuzz_seeds.py build/fuzz/seeds
       - run: |
