@@ -1,0 +1,29 @@
+collimate stats: data/01302019.NASDAQ_ITCH50
+
+  A9            PASS       the first 4499999989 bytes stay resident during scan + v0 replay (PROVISIONAL until W4)
+
+[A9] PASS: the first 4499999989 bytes stay resident during scan + v0 replay (PROVISIONAL until W4)
+  a9.file_bytes                        11245883092
+  a9.mapped_bytes                      4499999989
+  a9.memsize_bytes                     17179869184
+  a9.replay_major_faults               0
+  a9.replay_pageins                    0
+  a9.replay_diskio_bytesread           0
+  a9.pretouch_major_faults             0
+  a9.pretouch_pageins                  0
+  a9.pretouch_diskio_bytesread         0
+  a9.pretouch_ms                       122
+  a9.replay_ms                         30524
+  a9.replay_frames                     147387197
+  a9.chunk_frames                      1048576
+  a9.chunks                            141
+  a9.clean_chunks                      141
+  a9.largest_clean_first_frame         0
+  a9.largest_clean_frames              147387197
+  a9.largest_clean_first_byte          0
+  a9.largest_clean_bytes               4499999989
+  a9.peak_rss_bytes                    4713906176
+  a9.resident_bytes_after              4694982656
+  - deltas across the replay only, after a read of one byte per page of the measured bytes
+  - largest clean window = longest run of consecutive chunks with all three deltas 0
+  - provisional: v0's std containers stand in for the real arenas; re-run in W4

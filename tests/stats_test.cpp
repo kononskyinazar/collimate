@@ -1,0 +1,222 @@
+// stats over hand-built feeds: one clean day with a known distance, span and
+// overflow profile, and one that breaks A1, A5 and A6.
+#include "check.hpp"
+
+#include <collimate/stats.hpp>
+
+#include <string_view>
+#include <vector>
+
+using namespace collimate;
+using namespace collimate::stats;
+
+namespace {
+
+class Feed {
+ public:
+  Feed& sys(char code) { return head('S', 12, 0).ch(code); }
+  Feed& dir(u16 loc, std::string_view stock) { return head('R', 39, loc).text(stock).pad(20); }
+  Feed& state(u16 loc, char s) { return head('H', 25, loc).text("X").ch(s).ch(' ').pad(4); }
+  Feed& add(u16 loc, u64 ref, Side s, u32 qty, u32 px) {
+    return head('A', 36, loc).num(ref).ch(s == Side::Bid ? 'B' : 'S').num(qty).text("X").num(px);
+  }
+  Feed& exec(u16 loc, u64 ref, u32 n) { return head('E', 31, loc).num(ref).num(n).num(u64(0)); }
+  Feed& del(u16 loc, u64 ref) { return head('D', 19, loc).num(ref); }
+  Feed& replace(u16 loc, u64 ref, u64 new_ref, u32 qty, u32 px) {
+    return head('U', 35, loc).num(ref).num(new_ref).num(qty).num(px);
+  }
+
+  Facts run() {
+    CHECK_EQ(b_.size(), end_);
+    return analyze(b_);
+  }
+
+ private:
+  Feed& head(char tag, u16 len, u16 loc) {
+    CHECK_EQ(b_.size(), end_);
+    end_ = b_.size() + 2 + len;
+    return num(len).ch(tag).num(loc).num(u16(0)).num(u16(0)).num(u32(0));
+  }
+  template <class T>
+  Feed& num(T v) {
+    for (unsigned i = sizeof(T); i-- > 0;) b_.push_back(std::byte(u8(v >> (8 * i))));
+    return *this;
+  }
+  Feed& ch(char c) { return num(u8(c)); }
+  // Stock fields are 8 bytes, space padded.
+  Feed& text(std::string_view s) {
+    for (unsigned i = 0; i < 8; ++i) ch(i < s.size() ? s[i] : ' ');
+    return *this;
+  }
+  Feed& pad(unsigned n) {
+    while (n--) ch(' ');
+    return *this;
+  }
+  std::vector<std::byte> b_;
+  std::size_t end_ = 0;
+};
+
+const Finding& row(const std::vector<Finding>& t, std::string_view id) {
+  for (const Finding& f : t)
+    if (f.id == id) return f;
+  CHECK(false);
+  std::abort();
+}
+
+void clean_day() {
+  constexpr u16 L = 1;
+  Feed feed;
+  feed.sys('O').dir(L, "AAPL").state(L, 'T').sys('Q');
+  feed.add(L, 1, Side::Bid, 100, 100000)   // $10.00, empty side: no distance
+      .add(L, 2, Side::Bid, 100, 99900)    // d = 1
+      .add(L, 3, Side::Bid, 100, 99000)    // d = 10
+      .add(L, 4, Side::Bid, 100, 90000)    // d = 100: outside W=64
+      .add(L, 5, Side::Bid, 100, 100100)   // improves best, d = 0
+      .add(L, 6, Side::Bid, 50, 99955)     // sub-penny >= $1
+      .add(L, 7, Side::Ask, 100, 101000)   // empty side
+      .exec(L, 5, 100)                     // head of its level
+      .add(L, 8, Side::Bid, 10, 100000)    // d = 0, queued behind ref 1
+      .exec(L, 8, 10)                      // not the head
+      .del(L, 2)
+      .replace(L, 3, 9, 100, 99800);       // d = 2 against best 100000
+  feed.dir(2, "MSFT").state(2, 'H').add(2, 10, Side::Bid, 5, 50000).add(2, 11, Side::Ask, 5, 49900);
+  feed.dir(3, "QQQ").state(3, 'T').add(3, 12, Side::Bid, 7, 30000).add(3, 13, Side::Ask, 9, 30000);
+  const Facts f = feed.run();
+
+  CHECK(!f.decode_error);
+  CHECK_EQ(f.frames, u64(24));
+  CHECK_EQ(f.types['A'], u64(12));
+  CHECK_EQ(f.refs_issued, u64(13));
+  CHECK_EQ(f.refs_non_increasing, u64(0));
+  CHECK_EQ(f.refs_reused, u64(0));
+
+  CHECK_EQ(f.priced_ge_dollar, u64(13));
+  CHECK_EQ(f.priced_ge_dollar_whole, u64(12));
+
+  // Distances {1, 10, 100, 0, 0, 2}: 5 of 6 < 64, all < 128.
+  CHECK_EQ(f.distance.count(), u64(6));
+  CHECK_EQ(f.distance.quantile(1, 2), u64(1));
+  CHECK_EQ(f.distance.max(), u64(100));
+  CHECK_EQ(f.dist_improves, u64(1));
+  CHECK_EQ(f.dist_sub_penny, u64(1));
+  CHECK_EQ(f.dist_empty_side, u64(6));
+  CHECK_EQ(window_w(f.distance).value(), u32(128));
+
+  // Bid side at peak: 100100 100000 99955(sub) 99900 99000 90000.
+  CHECK_EQ(f.peak_side_levels, u64(6));
+  CHECK_EQ(f.peak_overflow[0], u64(2));  // W=64: 90000 and the sub-penny level
+  for (std::size_t w = 1; w < kWindows.size(); ++w) CHECK_EQ(f.peak_overflow[w], u64(1));
+  CHECK_EQ(f.peak_live_orders, u64(9));
+  CHECK_EQ(f.peak_live_levels, u64(9));
+
+  // Removal spans: E5 at max 7 -> 2, E8 at 8 -> 0, D2 -> 6, U-old 3 -> 5.
+  CHECK_EQ(f.removal_span.count(), u64(4));
+  CHECK_EQ(f.removal_span.max(), u64(6));
+  CHECK_EQ(f.level_appends, u64(13));
+  CHECK_EQ(f.level_fifo_inversions, u64(0));
+  CHECK_EQ(f.refs_non_increasing_in_locate, u64(0));
+
+  CHECK_EQ(f.max_level_qty, u64(110));
+  CHECK_EQ(f.violations.total(), u64(0));
+  CHECK(f.reconciles);
+
+  CHECK_EQ(f.exec_gated.execs, u64(2));
+  CHECK_EQ(f.exec_gated.at_head, u64(1));
+  CHECK_EQ(f.exec_behind_younger_head, u64(0));
+  CHECK_EQ(f.exec_gated_at_min_ref, u64(1));
+  CHECK_EQ(f.crossed.size(), std::size_t{2});
+  CHECK(f.crossed[0].at == "S 'Q'" && f.crossed[0].examples.empty());
+  const CrossSnapshot& eof = f.crossed[1];
+  CHECK_EQ(eof.crossed_other, u64(1));
+  CHECK_EQ(eof.locked_trading, u64(1));
+  CHECK_EQ(eof.examples.size(), std::size_t{2});
+  CHECK(f.names[eof.examples[0].loc] == "MSFT");
+  CHECK_EQ(f.rings.size(), std::size_t{kRingMax - kRingMin + 1});
+  for (const RingFacts& g : f.rings) CHECK(g.evictions == 0 && g.ring_lookups == g.lookups);
+
+  const auto t = findings(f);
+  for (const char* id : {"frames", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "v0", "shares"})
+    CHECK(row(t, id).verdict == (std::string_view(id) == "A2" ? Verdict::fail : Verdict::pass));
+  CHECK(row(t, "A9").verdict == Verdict::unmeasured);
+}
+
+void broken_day() {
+  Feed feed;
+  feed.add(1, 10, Side::Bid, 100, 10000)
+      .add(1, 5, Side::Bid, 100, 10000)   // A1: 5 after 10
+      .add(1, 10, Side::Ask, 100, 10100)  // A5: live duplicate, rejected by v0
+      .exec(2, 5, 1)                      // A6: ref 5 lives on locate 1
+      .del(1, 5)
+      .add(1, 5, Side::Bid, 1, 10000)     // A5 day-wide: 5 again after it died, queued behind 10
+      .exec(1, 5, 1)                      // not the head, but older than the head
+      .exec(1, 10, 100);                  // before S 'Q': outside the gate
+  const Facts f = feed.run();
+
+  CHECK_EQ(f.refs_issued, u64(4));
+  CHECK_EQ(f.refs_non_increasing, u64(3));
+  CHECK(f.first_non_increasing.has_value());
+  CHECK_EQ(f.first_non_increasing->frame, u64(1));
+  CHECK_EQ(f.first_non_increasing->ref, u64(5));
+  CHECK_EQ(f.first_non_increasing->prev_max, u64(10));
+  CHECK_EQ(f.refs_reused, u64(2));
+  CHECK_EQ(f.refs_non_increasing_in_locate, u64(3));
+  CHECK_EQ(f.level_appends, u64(3));
+  CHECK_EQ(f.level_fifo_inversions, u64(2));
+  CHECK_EQ(f.first_fifo_inversion->ref, u64(5));
+  CHECK_EQ(f.first_fifo_inversion->prev_max, u64(10));
+  CHECK_EQ(f.violations.duplicate_ref, u64(1));
+  CHECK_EQ(f.violations.wrong_locate, u64(1));
+  CHECK_EQ(f.violations.total(), u64(2));
+  CHECK_EQ(f.rejected, u64(2));
+  CHECK_EQ(f.exec_all, u64(2));
+  CHECK_EQ(f.exec_all_at_head, u64(1));
+  CHECK_EQ(f.exec_behind_younger_head, u64(1));
+  CHECK_EQ(f.exec_all_at_min_ref, u64(2));
+  CHECK_EQ(f.exec_gated.execs, u64(0));
+  CHECK(f.reconciles);
+
+  const auto t = findings(f);
+  for (const char* id : {"A1", "A5", "A6", "v0"}) CHECK(row(t, id).verdict == Verdict::fail);
+  CHECK(row(t, "A4").verdict == Verdict::pass);
+}
+
+void histogram_bounds() {
+  Histogram h;
+  for (u64 v = 0; v < 1000; ++v) h.add(v * 1000);
+  for (unsigned k = 7; k < 20; ++k) {
+    const u64 x = u64(1) << k;
+    CHECK_EQ(h.below(x), (x + 999) / 1000);
+  }
+  const u64 p50 = h.quantile(1, 2);
+  CHECK(p50 >= 499000 && p50 <= 499000 + 499000 / 64);
+  CHECK_EQ(h.quantile(1, 1), u64(999000));
+
+  RingSim ring(2);
+  ring.insert(1);
+  ring.insert(5);  // same slot: 1 goes to the spill
+  ring.lookup(1);
+  ring.lookup(5);
+  ring.remove(1);
+  ring.insert(9);  // evicts 5
+  CHECK_EQ(ring.evictions(), u64(2));
+  CHECK_EQ(ring.peak_spill(), u64(1));
+  CHECK_EQ(ring.lookups(), u64(2));
+  CHECK_EQ(ring.ring_lookups(), u64(1));
+
+  SideLevels ask;
+  ask.insert(10001, key_of(Side::Ask, 10001));  // sub-penny best
+  ask.insert(10100, key_of(Side::Ask, 10100));  // ceil(99/100) = 1 tick
+  ask.insert(16400, key_of(Side::Ask, 16400));  // ceil(6399/100) = 64 ticks
+  static_assert(ticks_from_best(10001, 10100) == 1 && ticks_from_best(10001, 16400) == 64);
+  static_assert(ticks_from_best(10100, 10001) == 0);
+  CHECK_EQ(ask.overflow(64), u64(2));
+  CHECK_EQ(ask.overflow(128), u64(1));
+}
+
+}  // namespace
+
+int main() {
+  clean_day();
+  broken_day();
+  histogram_bounds();
+}

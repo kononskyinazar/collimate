@@ -23,7 +23,7 @@ Networking, DPDK/kernel bypass, FIX/OUCH, matching engine, UI, FPGA, Python bind
 
 ## 4. Data
 
-- `emi.nasdaq.com/ITCH/Nasdaq ITCH/`, ~4.8 GB .gz, ~10 GB raw. Never committed. `scripts/fetch.sh` verifies publisher md5, then locks decompressed SHA-256, byte count, frame count, type histogram in a committed manifest.
+- `emi.nasdaq.com/ITCH/Nasdaq ITCH/`, ~4.8 GB .gz, ~10 GB raw. Never committed. The listed `.md5sum` files are unreachable (the server answers 404), so `scripts/fetch.sh` verifies the .gz byte count against the publisher's Content-Length and `gzip -t` (CRC-32 + length trailer), then locks our own decompressed SHA-256, byte count, frame count, type histogram in a committed manifest (`data/MANIFEST.tsv`).
 - **01302019** (FOMC day): benchmarks + oracle. **12302019** (quiet): oracle, shard-imbalance and PGO training only — never timed.
 - Spec revision pinned: TotalView-ITCH 5.0 PDF (rev. Apr 28 2023); all 23 message layouts checked (Astra r1 §1).
 
