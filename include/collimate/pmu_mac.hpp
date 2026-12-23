@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <dlfcn.h>
 #include <expected>
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -37,7 +38,9 @@ using Counts = std::array<u64, event_count>;
 
 inline Counts delta(const Counts& after, const Counts& before) {
   Counts d{};
-  for (std::size_t i = 0; i < event_count; ++i) d[i] = after[i] - before[i];
+  // Saturates: subtracting the empty-pair overhead from a near-zero count
+  // (e.g. L1D refills of an L1-resident loop) can dip below zero by noise.
+  for (std::size_t i = 0; i < event_count; ++i) d[i] = after[i] > before[i] ? after[i] - before[i] : 0;
   return d;
 }
 
@@ -136,12 +139,14 @@ class Session {
       if (auto r = kpc("kpc_get_config", [&] { return kpc_get_config(classes, saved_regs_.data()); }); !r) return r;
       configured_ = true;
       if (auto r = kpc("kpc_set_config", [&] { return kpc_set_config(classes, regs_.data()); }); !r) return r;
-      // Compare later reads with what the kernel holds, not with what we wrote.
-      if (auto r = kpc("kpc_get_config", [&] { return kpc_get_config(classes, armed_regs_.data()); }); !r) return r;
     }
     counting_ = true;
     if (auto r = kpc("kpc_set_counting", [&] { return kpc_set_counting(classes); }); !r) return r;
     if (auto r = kpc("kpc_set_thread_counting", [&] { return kpc_set_thread_counting(classes); }); !r) return r;
+    // Snapshot only after counting is enabled: the kernel then sets the
+    // exception-level enable bits (0x10 -> 0x20010 on this M5).
+    if (configured_)
+      if (auto r = kpc("kpc_get_config", [&] { return kpc_get_config(classes, armed_regs_.data()); }); !r) return r;
     return armed();
   }
 
@@ -150,7 +155,10 @@ class Session {
     if (configured_) {
       std::array<u64, max_counters> now{};
       if (auto r = kpc("kpc_get_config", [&] { return kpc_get_config(classes, now.data()); }); !r) return r;
-      if (now != armed_regs_) return fail("kpc_get_config", 0, "config changed by another owner");
+      for (std::size_t i = 0; i < reg_count; ++i)
+        if (now[i] != armed_regs_[i])
+          return fail("kpc_get_config", static_cast<long>(i),
+                      std::format("config reg {} changed by another owner: {:#x} -> {:#x}", i, armed_regs_[i], now[i]));
     }
     if (kpc_get_counting() != classes) return fail("kpc_get_counting", kpc_get_counting(), "mask changed");
     if (kpc_get_thread_counting() != classes) return fail("kpc_get_thread_counting", kpc_get_thread_counting(), "mask changed");

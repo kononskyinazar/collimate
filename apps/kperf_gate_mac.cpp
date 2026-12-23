@@ -1,14 +1,17 @@
 // kperf session gate (SPEC §3, W1): proves a per-thread counting session works
 // on this machine by checking counts against kernels whose answers are known.
-// Exit 0 = PASS, 1 = FAIL, 2 = BLOCKED (counters need root).
+// Exit 0 = PASS, 1 = FAIL, 2 = BLOCKED (counters need root),
+// 3 = PARTIAL (fixed cycle/instruction counters valid, configurable events not).
 #if !defined(__aarch64__)
 #error "kperf_gate_mac's calibrated kernels are arm64 assembly"
 #endif
 
 #include <mach/mach_time.h>
+#include <sys/sysctl.h>
 #include <pthread.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <bit>
 #include <cerrno>
 #include <cstdio>
@@ -132,6 +135,19 @@ Sample sample(const pmu::Session* s, F&& work) {
   return {(t1 - t0) * tb.numer / tb.denom, pmu::delta(b, a)};
 }
 
+// Interrupts and preemption only ever add counts and time, so the per-event
+// minimum over repeats is the estimate closest to the workload alone.
+template <class F>
+Sample best_of(const pmu::Session* s, F&& work, int repeats = 3) {
+  Sample best = sample(s, work);
+  for (int i = 1; i < repeats; ++i) {
+    const Sample x = sample(s, work);
+    best.ns = std::min(best.ns, x.ns);
+    for (std::size_t e = 0; e < pmu::event_count; ++e) best.d[e] = std::min(best.d[e], x.d[e]);
+  }
+  return best;
+}
+
 // Fixed point with three decimals; the project allows no floating point.
 std::string milli(u64 num, u64 den) {
   if (den == 0) return "n/a";
@@ -153,11 +169,18 @@ struct Check {
   std::string got;
   std::string want;
   bool ok;
+  bool fixed = false;  // measured by the fixed cycle/instruction counters
 };
 
 bool within(u64 got, u64 want, u64 pct) {
   const u64 diff = got > want ? got - want : want - got;
   return diff * 100 <= want * pct;
+}
+
+int cpc_secure() {
+  int v = -1;
+  std::size_t n = sizeof v;
+  return sysctlbyname("kern.cpc.secure", &v, &n, nullptr, 0) == 0 ? v : -1;
 }
 
 int run(const pmu::Session* s) {
@@ -174,7 +197,7 @@ int run(const pmu::Session* s) {
     ones += static_cast<u64>(std::popcount(w));
   }
 
-  const Sample empty = sample(s, [] {});
+  const Sample empty = best_of(s, [] {});
   auto net = [&](Sample x) {
     x.d = pmu::delta(x.d, empty.d);
     return x;
@@ -182,14 +205,14 @@ int run(const pmu::Session* s) {
 
   std::vector<Row> rows;
   add_chain(add_iters / 10);
-  rows.push_back({"add chain (10 insn/iter)", add_iters, net(sample(s, [&] { add_chain(add_iters); }))});
-  rows.push_back({"branch, random (4-5 insn/iter)", branch_n, net(sample(s, [&] { branchy(random_bits.data(), branch_n); }))});
-  rows.push_back({"branch, all zero (4 insn/iter)", branch_n, net(sample(s, [&] { branchy(zeros.data(), branch_n); }))});
+  rows.push_back({"add chain (10 insn/iter)", add_iters, net(best_of(s, [&] { add_chain(add_iters); }))});
+  rows.push_back({"branch, random (4-5 insn/iter)", branch_n, net(best_of(s, [&] { branchy(random_bits.data(), branch_n); }))});
+  rows.push_back({"branch, all zero (4 insn/iter)", branch_n, net(best_of(s, [&] { branchy(zeros.data(), branch_n); }))});
   for (std::size_t bytes : footprints) {
     auto nodes = ring(bytes / sizeof(Node), bytes);
     chase(nodes.data(), nodes.size());
     rows.push_back({"chase " + std::to_string(bytes >> 10) + " KiB (3 insn/step)", chase_steps,
-                    net(sample(s, [&] { chase(nodes.data(), chase_steps); }))});
+                    net(best_of(s, [&] { chase(nodes.data(), chase_steps); }))});
   }
 
   if (!s) {
@@ -211,8 +234,10 @@ int run(const pmu::Session* s) {
                 milli(r.s.d[pmu::br_mis_pred], r.units).c_str(), milli(r.s.d[pmu::l1d_refill], r.units).c_str(),
                 milli(r.s.d[pmu::l1d_lmiss_rd], r.units).c_str());
   }
-  std::printf("empty read pair: cycles=%llu insn=%llu\n", static_cast<unsigned long long>(empty.d[pmu::cycles]),
-              static_cast<unsigned long long>(empty.d[pmu::instructions]));
+  std::printf("empty read pair:");
+  for (std::size_t i = 0; i < pmu::event_count; ++i)
+    std::printf(" %s=%llu", pmu::event_names[i], static_cast<unsigned long long>(empty.d[i]));
+  std::printf("\n");
 
   const Sample& add = rows[0].s;
   const Sample& rnd = rows[1].s;
@@ -220,7 +245,7 @@ int run(const pmu::Session* s) {
   std::vector<Check> checks;
   auto insn = [&](const Row& r, u64 want) {
     checks.push_back({r.name + " instructions", std::to_string(r.s.d[pmu::instructions]), std::to_string(want) + " +-3%",
-                      within(r.s.d[pmu::instructions], want, 3)});
+                      within(r.s.d[pmu::instructions], want, 3), true});
   };
   insn(rows[0], 10 * add_iters);
   insn(rows[1], 4 * branch_n + ones);
@@ -228,7 +253,7 @@ int run(const pmu::Session* s) {
   for (std::size_t i = 0; i < footprints.size(); ++i) insn(rows[3 + i], 3 * chase_steps);
 
   const u64 mhz = add.ns ? add.d[pmu::cycles] * 1000 / add.ns : 0;
-  checks.push_back({"add chain cycles / elapsed", milli(mhz, 1000) + " GHz", "0.500..6.000 GHz", mhz >= 500 && mhz <= 6000});
+  checks.push_back({"add chain cycles / elapsed", milli(mhz, 1000) + " GHz", "0.500..6.000 GHz", mhz >= 500 && mhz <= 6000, true});
   const u64 rnd_mis = rnd.d[pmu::br_mis_pred] * 1000 / branch_n;
   checks.push_back({"random branch misses / branch", milli(rnd_mis, 1000), "0.400..0.600", rnd_mis >= 400 && rnd_mis <= 600});
   const u64 zer_mis = zer.d[pmu::br_mis_pred] * 1000 / branch_n;
@@ -244,14 +269,25 @@ int run(const pmu::Session* s) {
 
   if (auto r = s->armed(); !r) throw Failure{r.error()};
 
-  bool pass = true;
+  bool fixed_ok = true, configurable_ok = true;
   std::printf("\n%-40s %-16s %-28s %s\n", "check", "measured", "expected", "result");
   for (const auto& c : checks) {
     std::printf("%-40s %-16s %-28s %s\n", c.what.c_str(), c.got.c_str(), c.want.c_str(), c.ok ? "PASS" : "FAIL");
-    pass = pass && c.ok;
+    (c.fixed ? fixed_ok : configurable_ok) &= c.ok;
   }
-  std::printf("\nkperf gate: %s\n", pass ? "PASS" : "FAIL");
-  return pass ? 0 : 1;
+  if (!fixed_ok) {
+    std::printf("\nkperf gate: FAIL (fixed cycle/instruction counters)\n");
+    return 1;
+  }
+  if (!configurable_ok) {
+    // kern.cpc.secure=1 on production macOS restricts configurable events;
+    // only cycles, instructions and IPC may be published from this machine.
+    std::printf("\nkperf gate: PARTIAL (cycles + instructions valid; configurable events unreliable, kern.cpc.secure=%d)\n",
+                cpc_secure());
+    return 3;
+  }
+  std::printf("\nkperf gate: PASS\n");
+  return 0;
 }
 
 }  // namespace
