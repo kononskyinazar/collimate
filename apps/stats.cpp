@@ -1,6 +1,7 @@
 // stats: the W1 evidence for SPEC §6 assumptions A1–A9 on one ITCH day.
 //
 //   stats [--no-residency] [--tsv PATH] FILE   report, optional key\tvalue TSV
+//   stats --window BYTES FILE                  A9 only, on the file's first BYTES
 //   stats --manifest FILE                      bytes\tframes\thistogram (fetch.sh)
 //
 // A9 runs first in the same process: pre-touch the whole read-only mapping,
@@ -89,6 +90,18 @@ u64 memsize() {
   return m;
 }
 
+// The longest whole-frame prefix of at most `limit` bytes.
+wire::Bytes prefix(wire::Bytes b, u64 limit) {
+  std::size_t off = 0;
+  while (off + 2 <= b.size()) {
+    const std::size_t next =
+        off + 2 + (std::to_integer<std::size_t>(b[off]) << 8 | std::to_integer<std::size_t>(b[off + 1]));
+    if (next > limit || next > b.size()) break;
+    off = next;
+  }
+  return b.first(off);
+}
+
 // Byte offset of every chunk-th frame, plus the end; the replay sees frame
 // ordinals only.
 std::vector<u64> chunk_offsets(wire::Bytes b, u64 chunk) {
@@ -103,9 +116,10 @@ std::vector<u64> chunk_offsets(wire::Bytes b, u64 chunk) {
 
 volatile u64 touched_sum;  // keeps the pre-touch reads observable
 
-st::Residency measure_residency(wire::Bytes b) {
+st::Residency measure_residency(wire::Bytes b, u64 file_bytes) {
   constexpr u64 kChunk = u64(1) << 20;
   st::Residency r;
+  r.file_bytes = file_bytes;
   r.mapped_bytes = b.size();
   r.page_bytes = static_cast<u64>(::getpagesize());
   r.memsize_bytes = memsize();
@@ -208,6 +222,7 @@ bool write_tsv(const std::vector<st::Finding>& table, const char* path, const ch
 
 int main(int argc, char** argv) {
   bool residency = true, manifest_mode = false;
+  std::optional<u64> window;
   const char* tsv = nullptr;
   const char* path = nullptr;
   for (int i = 1; i < argc; ++i) {
@@ -218,21 +233,36 @@ int main(int argc, char** argv) {
       manifest_mode = true;
     else if (a == "--tsv" && i + 1 < argc)
       tsv = argv[++i];
+    else if (a == "--window" && i + 1 < argc)
+      window = std::strtoull(argv[++i], nullptr, 10);
     else if (!path && !a.starts_with("--"))
       path = argv[i];
     else
       path = nullptr, i = argc;
   }
   if (!path) {
-    std::fputs("usage: stats [--no-residency] [--tsv PATH] FILE\n       stats --manifest FILE\n", stderr);
+    std::fputs("usage: stats [--no-residency] [--tsv PATH] FILE\n       stats --window BYTES [--tsv PATH] FILE\n"
+               "       stats --manifest FILE\n",
+               stderr);
     return 2;
   }
   const Mapping map(path);
   if (manifest_mode) return manifest(map.bytes());
+#if defined(__APPLE__)
+  if (window) {
+    st::Facts facts;
+    facts.residency = measure_residency(prefix(map.bytes(), *window), map.bytes().size());
+    std::vector<st::Finding> table = st::findings(facts);
+    std::erase_if(table, [](const st::Finding& f) { return f.id != "A9"; });
+    print(table, path);
+    if (tsv && !write_tsv(table, tsv, path)) return 2;
+    return 0;
+  }
+#endif
 
   std::optional<st::Residency> res;
 #if defined(__APPLE__)
-  if (residency) res = measure_residency(map.bytes());
+  if (residency) res = measure_residency(map.bytes(), map.bytes().size());
 #else
   if (residency) std::fputs("stats: A9 needs proc_pid_rusage (macOS); not measured\n", stderr);
 #endif
