@@ -30,6 +30,7 @@ inline constexpr std::array<u32, 7> kWindows = {64, 128, 256, 512, 1024, 2048, 4
 inline constexpr unsigned kRingMin = 16, kRingMax = 26, kRingDefault = 22;
 inline constexpr u32 kDollar = 10000;  // Price(4)
 inline constexpr u32 kCent = 100;
+using i64 = std::int64_t;
 
 // SPEC §5.2: smaller key = better price on both sides.
 inline constexpr u32 key_of(Side s, u32 px) noexcept { return px ^ (u32(s) - 1u); }
@@ -110,13 +111,35 @@ struct SideLevels {
     auto& v = px % kCent == 0 ? whole : sub;
     v.erase(std::ranges::lower_bound(v, key));
   }
-  // Levels a window of W ticks starting at best cannot hold: whole-cent
-  // levels with ticks_from_best >= W, plus every non-whole-cent level.
+  // Levels a window of W ticks starting at the best whole-cent level cannot
+  // hold: whole-cent levels W or more ticks behind it, plus every
+  // non-whole-cent level. A lower bound on overflow_at() for any anchor that
+  // keeps that level in the window.
   u64 overflow(u32 w) const noexcept {
-    if (empty()) return 0;
-    const u64 first_out = u64(best()) + u64(w) * kCent - (kCent - 1);
-    const auto it = std::ranges::lower_bound(whole, first_out, {}, [](u32 k) { return u64(k); });
-    return u64(whole.end() - it) + sub.size();
+    if (whole.empty()) return sub.size();
+    return overflow_at(whole.front(), w);
+  }
+
+  // SPEC 5.4 anchor policy for one W: when the best whole-cent level is
+  // outside [anchor, anchor + W ticks), move the anchor so it sits at W/8.
+  // Non-whole-cent levels never enter the window, so they do not move it.
+  // Returns whether an existing anchor moved (a first anchoring is not a
+  // recenter).
+  static constexpr i64 kUnanchored = std::numeric_limits<i64>::min();
+  bool recenter(i64& anchor, u32 w) const noexcept {
+    if (whole.empty()) return false;
+    const i64 best_key = whole.front();
+    if (anchor != kUnanchored && best_key >= anchor && best_key < anchor + i64(w) * kCent) return false;
+    const bool moved = anchor != kUnanchored;
+    anchor = best_key - i64(w / 8) * kCent;
+    return moved;
+  }
+  // Levels outside the window [anchor, anchor + W ticks) in key space.
+  u64 overflow_at(i64 anchor, u32 w) const noexcept {
+    const auto key = [](u32 k) { return i64(k); };
+    const auto lo = std::ranges::lower_bound(whole, anchor, {}, key);
+    const auto hi = std::ranges::lower_bound(whole, anchor + i64(w) * kCent, {}, key);
+    return u64(whole.size()) - u64(hi - lo) + sub.size();
   }
 };
 
@@ -220,6 +243,9 @@ struct Residency {
   Usage pretouch;
   Usage replay;
   u64 pretouch_ms = 0, replay_ms = 0, frames = 0;
+  u64 rejected = 0;         // book messages v0 rejected during the replay
+  bool complete = false;    // the scan reached the end without a decode error
+  bool counters_ok = true;  // every getrusage / proc_pid_rusage read succeeded
   u64 chunk_frames = 0, chunks = 0, clean_chunks = 0;
   Window largest_clean;
   u64 peak_rss_bytes = 0, resident_bytes_after = 0, memsize_bytes = 0;
@@ -262,21 +288,24 @@ struct Facts {
   // A2: A/F/U prices (U only when its old ref is live)
   u64 priced = 0, priced_ge_dollar = 0, priced_ge_dollar_whole = 0;
 
-  // A3: the ring itself, per k; and, for reference, highest ref added so far
-  // minus the removed ref at each removal (D, E/C/X to zero, U-old).
+  // A3: the ring itself, per k. At each removal (D, E/C/X to zero, U-old):
+  // issue distance = refs the book added after this order's add and before
+  // its removal; span (for reference) = highest ref added so far - its ref.
   std::vector<RingFacts> rings;
-  Histogram removal_span;
+  Histogram removal_issue_distance, removal_span;
 
-  // A4, A6 + every v0 counter
-  u64 max_level_qty = 0;
+  // A4, A6 + every v0 counter; live_lookups = E/C/X/D/U whose ref is live
+  u64 max_level_qty = 0, live_lookups = 0;
   Violations violations;
   u64 rejected = 0;
 
   // A7
   u64 peak_live_orders = 0, peak_live_levels = 0, peak_side_levels = 0;
   u16 peak_side_levels_loc = 0, max_locate = 0;
-  std::array<u64, kWindows.size()> peak_overflow{};
+  std::array<u64, kWindows.size()> peak_overflow{};  // window at the best whole-cent level: lower bound
   std::array<u16, kWindows.size()> peak_overflow_loc{};
+  std::array<u64, kWindows.size()> policy_peak_overflow{}, policy_recenters{};  // SPEC 5.4 anchor policy
+  std::array<u16, kWindows.size()> policy_peak_overflow_loc{};
 
   // A8: whole-cent A/F/U prices against the side's best before the message
   Histogram distance, distance_continuous;
@@ -297,9 +326,12 @@ struct Facts {
 
 class Analyzer {
  public:
-  Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), last_ref_(kLocates) {
+  Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), anchors_(kLocates), last_ref_(kLocates) {
+    for (auto& sides : anchors_)
+      for (Anchors& a : sides) a.fill(SideLevels::kUnanchored);
     f_.names.resize(kLocates);
     level_qty_.reserve(1u << 20);
+    add_seq_.reserve(1u << 22);
     for (unsigned k = kRingMin; k <= kRingMax; ++k) rings_.emplace_back(k);
   }
   Analyzer(const Analyzer&) = delete;
@@ -368,12 +400,12 @@ class Analyzer {
       priced(loc, m.side(), m.price());
       return inserted(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
     } else if constexpr (std::same_as<M, wire::OrderReplace>) {
-      for (RingSim& r : rings_) r.lookup(m.ref());
+      lookup(m.ref());
       issue(loc, m.new_ref(), M::tag, frame, m.timestamp());
       if (const Links o = book_.links(m.ref()); o.live && o.locate == loc) priced(loc, o.side, m.price());
       return inserted(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
     }
-    for (RingSim& r : rings_) r.lookup(m.ref());
+    lookup(m.ref());
     if constexpr (std::same_as<M, wire::OrderExecuted>) {
       const Links o = book_.links(m.ref());
       const u64 head_ref = o.live ? book_.level(o.locate, o.side, o.price).head_ref : 0;
@@ -391,6 +423,13 @@ class Analyzer {
       return ok;
     }
     return wire::project(book_, m);
+  }
+
+  // A lookup of a dead ref says nothing about where live orders sit.
+  void lookup(u64 ref) {
+    if (!book_.live(ref)) return;
+    ++f_.live_lookups;
+    for (RingSim& r : rings_) r.lookup(ref);
   }
 
   static u64 level_key(u16 loc, Side s, u32 px) noexcept { return u64(loc) << 33 | u64(s) << 32 | px; }
@@ -484,9 +523,13 @@ class Analyzer {
     }
     if (d.old_qty == 0) {
       issued_max_ = std::max(issued_max_, d.ref);
+      add_seq_.emplace(d.ref, added_++);
       for (RingSim& r : rings_) r.insert(d.ref);
     }
     if (d.new_qty == 0) {
+      const auto seq = add_seq_.find(d.ref);
+      f_.removal_issue_distance.add(added_ - seq->second - 1);
+      add_seq_.erase(seq);
       f_.removal_span.add(issued_max_ - d.ref);
       for (RingSim& r : rings_) r.remove(d.ref);
     }
@@ -518,11 +561,18 @@ class Analyzer {
         f_.peak_side_levels = L.size();
         f_.peak_side_levels_loc = loc;
       }
-      for (std::size_t w = 0; w < kWindows.size(); ++w)
+      Anchors& anchor = anchors_[loc][static_cast<std::size_t>(s)];
+      for (std::size_t w = 0; w < kWindows.size(); ++w) {
         if (const u64 o = L.overflow(kWindows[w]); o > f_.peak_overflow[w]) {
           f_.peak_overflow[w] = o;
           f_.peak_overflow_loc[w] = loc;
         }
+        f_.policy_recenters[w] += L.recenter(anchor[w], kWindows[w]);
+        if (const u64 o = L.overflow_at(anchor[w], kWindows[w]); o > f_.policy_peak_overflow[w]) {
+          f_.policy_peak_overflow[w] = o;
+          f_.policy_peak_overflow_loc[w] = loc;
+        }
+      }
     }
     n_touched_ = 0;
   }
@@ -531,12 +581,15 @@ class Analyzer {
   V0Book<Tap> book_;
   TradingGate gate_;
   std::vector<std::array<SideLevels, 2>> sides_;
+  using Anchors = std::array<i64, kWindows.size()>;
+  std::vector<std::array<Anchors, 2>> anchors_;
   std::unordered_map<u64, u64, Mix> level_qty_;
   std::unordered_set<u64, Mix> reordered_levels_;
   std::vector<u64> seen_;
   std::vector<u64> last_ref_;
   std::vector<RingSim> rings_;
-  u64 issued_max_ = 0;
+  std::unordered_map<u64, u64, Mix> add_seq_;  // live ref -> its ordinal among book adds
+  u64 issued_max_ = 0, added_ = 0;
   std::array<std::pair<u16, Side>, 4> touched_{};
   unsigned n_touched_ = 0;
 };
@@ -594,6 +647,10 @@ inline std::vector<Finding> findings(const Facts& f) {
     return t.emplace_back(Finding{std::move(id), std::move(claim), v, {}, {}});
   };
   auto pass_if = [](bool ok) { return ok ? Verdict::pass : Verdict::fail; };
+  // An assumption with no valid observation in the input is not evidence.
+  auto seen = [&](u64 observations, bool ok) { return observations ? pass_if(ok) : Verdict::unmeasured; };
+  u64 book_messages = 0;
+  for (const char tag : {'A', 'F', 'E', 'C', 'X', 'D', 'U'}) book_messages += f.types[static_cast<u8>(tag)];
 
   {
     Finding& r = row("frames", "the whole file decodes", pass_if(!f.decode_error));
@@ -615,7 +672,7 @@ inline std::vector<Finding> findings(const Facts& f) {
     const bool ok = f.exec_gated_at_min_ref == m.execs && m.at_head == m.execs;
     Finding& r = row("A1", "NASDAQ priority within a level is ascending ref: every gated E hits the smallest live ref "
                            "of its level, which is v0's head",
-                     pass_if(ok));
+                     seen(m.execs, ok));
     r.numbers = {{"a1.gated_execs", m.execs},
                  {"a1.gated_at_min_ref", f.exec_gated_at_min_ref},
                  {"a1.gated_at_min_ref_ppm", ppm(f.exec_gated_at_min_ref, m.execs)},
@@ -652,7 +709,7 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   {
     const u64 n = f.priced_ge_dollar, w = f.priced_ge_dollar_whole;
-    Finding& r = row("A2", "displayed A/F/U prices >= $1 are whole-cent", pass_if(n == w));
+    Finding& r = row("A2", "displayed A/F/U prices >= $1 are whole-cent", seen(n, n == w));
     r.numbers = {{"a2.priced", f.priced},
                  {"a2.ge_dollar", n},
                  {"a2.ge_dollar_whole_cent", w},
@@ -666,44 +723,66 @@ inline std::vector<Finding> findings(const Facts& f) {
         if (g.ring_lookups * den >= num * g.lookups) return g.k;
       return 0;
     };
+    const Histogram& dist = f.removal_issue_distance;
+    auto within_k = [&](u64 num, u64 den) -> unsigned {
+      for (unsigned k = kRingMin; k <= kRingMax; ++k)
+        if (dist.below(u64(1) << k) * den >= num * dist.count()) return k;
+      return 0;
+    };
     const auto def = std::ranges::find(f.rings, kRingDefault, &RingFacts::k);
     const bool ok = def != f.rings.end() && def->ring_lookups * 100 >= 99 * def->lookups;
-    Finding& r = row("A3", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)", pass_if(ok));
-    r.numbers = {{"a3.k_99", hit_k(99, 100)}, {"a3.k_999", hit_k(999, 1000)}};
+    Finding& r = row("A3", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)", seen(f.live_lookups, ok));
+    r.numbers = {{"a3.k_99", hit_k(99, 100)},
+                 {"a3.k_999", hit_k(999, 1000)},
+                 {"a3.removal_k_99", within_k(99, 100)},
+                 {"a3.removal_k_999", within_k(999, 1000)}};
     for (const RingFacts& g : f.rings) {
       r.numbers.push_back({std::format("a3.k{}.ring_hit_ppm", g.k), ppm(g.ring_lookups, g.lookups)});
+      r.numbers.push_back(
+          {std::format("a3.k{}.removals_within_ppm", g.k), ppm(dist.below(u64(1) << g.k), dist.count())});
       r.numbers.push_back({std::format("a3.k{}.evictions", g.k), g.evictions});
       r.numbers.push_back({std::format("a3.k{}.peak_spill", g.k), g.peak_spill});
     }
     const Histogram& h = f.removal_span;
-    r.numbers.insert(r.numbers.end(), {{"a3.removals", h.count()},
+    r.numbers.insert(r.numbers.end(), {{"a3.removals", dist.count()},
+                                       {"a3.issue_distance_p50", dist.quantile(1, 2)},
+                                       {"a3.issue_distance_p99", dist.quantile(99, 100)},
+                                       {"a3.issue_distance_p999", dist.quantile(999, 1000)},
+                                       {"a3.issue_distance_max", dist.max()},
                                        {"a3.span_p50", h.quantile(1, 2)},
                                        {"a3.span_p99", h.quantile(99, 100)},
                                        {"a3.span_p999", h.quantile(999, 1000)},
                                        {"a3.span_max", h.max()}});
     r.notes.push_back("ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live "
                       "occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill");
+    r.notes.push_back("verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; the removal fractions below are SPEC A3's "
+                      "wording and do not change the verdict");
     r.notes.push_back("k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)");
+    r.notes.push_back("issue distance = number of orders the book added after this order's add and before its "
+                      "removal (A, F, U-new; >= 0, so no absolute value is needed); removals_within = exact share of "
+                      "removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k with >= 99% / "
+                      "99.9% within (0 = none)");
     r.notes.push_back("span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric "
                       "only if refs increase day-wide (a1.non_increasing = 0), kept for reference; quantiles are bucket upper bounds");
   }
   {
     Finding& r = row("A4", "max level total < 2^32",
-                     pass_if(f.max_level_qty < (u64(1) << 32) && f.violations.level_overflow == 0));
+                     seen(f.level_inserts, f.max_level_qty < (u64(1) << 32) && f.violations.level_overflow == 0));
     r.numbers = {{"a4.max_level_qty", f.max_level_qty}, {"a4.v0_level_overflow", f.violations.level_overflow}};
   }
   {
     Finding& r = row("A5", "no duplicate refs in a day",
-                     pass_if(f.violations.duplicate_ref == 0 && f.refs_reused == 0 && f.reuse_exact));
+                     seen(f.refs_issued, f.violations.duplicate_ref == 0 && f.refs_reused == 0 && f.reuse_exact));
     r.numbers = {{"a5.v0_duplicate_live_ref", f.violations.duplicate_ref}, {"a5.reused_day_wide", f.refs_reused}};
   }
   {
-    Finding& r = row("A6", "E/C/X/D/U locate equals the order's locate", pass_if(f.violations.wrong_locate == 0));
-    r.numbers = {{"a6.v0_wrong_locate", f.violations.wrong_locate}};
+    Finding& r = row("A6", "E/C/X/D/U locate equals the order's locate",
+                     seen(f.live_lookups, f.violations.wrong_locate == 0));
+    r.numbers = {{"a6.v0_wrong_locate", f.violations.wrong_locate}, {"a6.live_lookups", f.live_lookups}};
   }
   {
     const Violations& v = f.violations;
-    Finding& r = row("v0", "every v0 violation counter is 0", pass_if(v.total() == 0));
+    Finding& r = row("v0", "every v0 violation counter is 0", seen(book_messages, v.total() == 0));
     r.numbers = {{"v0.bad_locate", v.bad_locate},     {"v0.unknown_ref", v.unknown_ref},
                  {"v0.wrong_locate", v.wrong_locate}, {"v0.bad_shares", v.bad_shares},
                  {"v0.zero_qty", v.zero_qty},         {"v0.level_overflow", v.level_overflow},
@@ -711,7 +790,7 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   {
     const bool fits = f.peak_live_orders < (u64(1) << 32) && f.peak_live_levels < (u64(1) << 32);
-    Finding& r = row("A7", "peaks fit the u32 pool indices and u16 locates of SPEC 5.2", pass_if(fits));
+    Finding& r = row("A7", "peaks fit the u32 pool indices and u16 locates of SPEC 5.2", seen(f.peak_live_orders, fits));
     r.numbers = {{"a7.peak_live_orders", f.peak_live_orders},
                  {"a7.peak_live_levels", f.peak_live_levels},
                  {"a7.peak_levels_one_side", f.peak_side_levels},
@@ -719,18 +798,27 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a7.live_orders_eof", f.live_orders_eof},
                  {"a7.live_levels_eof", f.live_levels_eof}};
     for (std::size_t w = 0; w < kWindows.size(); ++w)
-      r.numbers.push_back({std::format("a7.peak_overflow_W{}", kWindows[w]), f.peak_overflow[w]});
+      r.numbers.insert(r.numbers.end(),
+                       {{std::format("a7.policy.peak_overflow_W{}", kWindows[w]), f.policy_peak_overflow[w]},
+                        {std::format("a7.policy.recenters_W{}", kWindows[w]), f.policy_recenters[w]},
+                        {std::format("a7.lower_bound.peak_overflow_W{}", kWindows[w]), f.peak_overflow[w]}});
     r.notes.push_back(std::format("peak levels on one side: {}", stock_of(f, f.peak_side_levels_loc)));
     for (std::size_t w = 0; w < kWindows.size(); ++w)
-      r.notes.push_back(std::format("W={} overflow peak at {}", kWindows[w], stock_of(f, f.peak_overflow_loc[w])));
-    r.notes.push_back("overflow(W) = whole-cent levels with ceil((key - best_key)/100) >= W, plus all non-whole-cent "
-                      "levels, on one (locate, side); peak over the day and all sides, re-measured whenever a level "
-                      "appears or vanishes");
+      r.notes.push_back(std::format("W={} overflow peak at {} (policy), {} (lower bound)", kWindows[w],
+                                    stock_of(f, f.policy_peak_overflow_loc[w]), stock_of(f, f.peak_overflow_loc[w])));
+    r.notes.push_back("policy = SPEC 5.4 replayed per (locate, side, W): the window is W whole-cent ticks from an "
+                      "anchor; when the best whole-cent level leaves it, the anchor moves so that level sits at tick "
+                      "W/8, and otherwise the anchor stays. overflow = whole-cent levels outside the window plus all "
+                      "non-whole-cent levels. recenters count anchor moves, not a side's first anchoring");
+    r.notes.push_back("lower_bound = the same count with the window starting at the best whole-cent level on every "
+                      "update; no anchor that keeps that level in the window overflows less");
+    r.notes.push_back("peaks are over the day and all sides, re-measured whenever a level appears or vanishes");
   }
   {
     const Histogram& h = f.distance;
     const auto w = window_w(h);
-    Finding& r = row("A8", "p99.9 of A/F/U distance-from-best fits a supported W (64..4096)", pass_if(w.has_value()));
+    Finding& r = row("A8", "p99.9 of A/F/U distance-from-best fits a supported W (64..4096)",
+                     seen(h.count(), w.has_value()));
     auto dist = [&](std::string_view pre, const Histogram& g) {
       r.numbers.insert(r.numbers.end(), {{std::format("{}samples", pre), g.count()},
                                          {std::format("{}p50", pre), g.quantile(1, 2)},
@@ -756,8 +844,11 @@ inline std::vector<Finding> findings(const Facts& f) {
     const std::string scope = res->mapped_bytes == res->file_bytes
                                   ? std::string("the full day stays")
                                   : std::format("the first {} bytes stay", res->mapped_bytes);
-    Finding& r = row("A9", std::format("{} resident during scan + v0 replay (PROVISIONAL until W4)", scope),
-                     pass_if(d.clean()));
+    const Verdict v = !res->counters_ok                     ? Verdict::unmeasured
+                      : !res->complete || res->rejected != 0 ? Verdict::fail
+                      : res->frames == 0                      ? Verdict::unmeasured
+                                                              : pass_if(d.clean());
+    Finding& r = row("A9", std::format("{} resident during scan + v0 replay (PROVISIONAL until W4)", scope), v);
     r.numbers = {{"a9.file_bytes", res->file_bytes},
                  {"a9.mapped_bytes", res->mapped_bytes},
                  {"a9.memsize_bytes", res->memsize_bytes},
@@ -770,6 +861,9 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a9.pretouch_ms", res->pretouch_ms},
                  {"a9.replay_ms", res->replay_ms},
                  {"a9.replay_frames", res->frames},
+                 {"a9.replay_complete", res->complete},
+                 {"a9.replay_rejected", res->rejected},
+                 {"a9.counters_ok", res->counters_ok},
                  {"a9.chunk_frames", res->chunk_frames},
                  {"a9.chunks", res->chunks},
                  {"a9.clean_chunks", res->clean_chunks},
@@ -779,6 +873,9 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a9.largest_clean_bytes", res->largest_clean.bytes},
                  {"a9.peak_rss_bytes", res->peak_rss_bytes},
                  {"a9.resident_bytes_after", res->resident_bytes_after}};
+    r.notes.push_back("PASS needs every counter read to succeed, a nonempty replay that decodes to the end with no "
+                      "rejected book message, and all three replay deltas 0; a failed read or an empty replay is "
+                      "UNMEASURED, an incomplete or rejected replay FAIL");
     r.notes.push_back("deltas across the replay only, after a read of one byte per page of the measured bytes");
     r.notes.push_back("largest clean window = longest run of consecutive chunks with all three deltas 0");
     r.notes.push_back("provisional: v0's std containers stand in for the real arenas; re-run in W4");
@@ -787,7 +884,7 @@ inline std::vector<Finding> findings(const Facts& f) {
   }
   {
     const ShareFlow& s = f.shares;
-    Finding& r = row("shares", "share flow reconciles at EOF (SPEC 6.5)", pass_if(f.reconciles));
+    Finding& r = row("shares", "share flow reconciles at EOF (SPEC 6.5)", seen(s.added, f.reconciles));
     r.numbers = {{"shares.added", s.added},          {"shares.executed_E", s.executed},
                  {"shares.executed_C", s.executed_px}, {"shares.cancelled_X", s.cancelled},
                  {"shares.deleted_D", s.deleted},      {"shares.replaced_U_old", s.replaced},

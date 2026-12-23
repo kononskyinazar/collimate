@@ -107,12 +107,19 @@ void clean_day() {
   CHECK_EQ(f.peak_side_levels, u64(6));
   CHECK_EQ(f.peak_overflow[0], u64(2));  // W=64: 90000 and the sub-penny level
   for (std::size_t w = 1; w < kWindows.size(); ++w) CHECK_EQ(f.peak_overflow[w], u64(1));
+  // Best moves at most 1 tick from where each side was first anchored.
+  CHECK(f.policy_peak_overflow == f.peak_overflow);
+  for (const u64 n : f.policy_recenters) CHECK_EQ(n, u64(0));
   CHECK_EQ(f.peak_live_orders, u64(10));
   CHECK_EQ(f.peak_live_levels, u64(9));
 
-  // Removal spans: E5 at max 7 -> 2, D2 -> 6, U-old 3 -> 5.
+  // Removal spans: E5 at max 7 -> 2, D2 -> 6, U-old 3 -> 5. Refs are dense
+  // and increasing, so issue distances are the same {2, 6, 5}.
   CHECK_EQ(f.removal_span.count(), u64(3));
   CHECK_EQ(f.removal_span.max(), u64(6));
+  CHECK_EQ(f.removal_issue_distance.count(), u64(3));
+  CHECK_EQ(f.removal_issue_distance.max(), u64(6));
+  CHECK_EQ(f.removal_issue_distance.below(6), u64(2));
   CHECK_EQ(f.level_inserts, u64(13));
   CHECK_EQ(f.level_non_tail_inserts, u64(0));
   CHECK_EQ(f.refs_non_increasing_in_locate, u64(0));
@@ -163,6 +170,10 @@ void older_ref_keeps_priority() {
   CHECK(f.exec_gated == (ExecModel{2, 2}));
   CHECK_EQ(f.exec_gated_at_min_ref, u64(2));
   CHECK(!f.first_off_model);
+  // Ref 10 dies after 25 was added: one later add, though 20 below the max ref.
+  CHECK_EQ(f.removal_issue_distance.count(), u64(1));
+  CHECK_EQ(f.removal_issue_distance.max(), u64(1));
+  CHECK_EQ(f.removal_span.max(), u64(20));
   const auto t = findings(f);
   CHECK(row(t, "A1").verdict == Verdict::pass);
 }
@@ -241,8 +252,96 @@ void histogram_bounds() {
   ask.insert(16400, key_of(Side::Ask, 16400));  // ceil(6399/100) = 64 ticks
   static_assert(ticks_from_best(10001, 10100) == 1 && ticks_from_best(10001, 16400) == 64);
   static_assert(ticks_from_best(10100, 10001) == 0);
-  CHECK_EQ(ask.overflow(64), u64(2));
+  CHECK_EQ(ask.overflow(64), u64(1));  // from 10100, 16400 is tick 63: only the sub-penny level is out
   CHECK_EQ(ask.overflow(128), u64(1));
+}
+
+// SPEC 5.4 at W = 64: the anchor puts the best whole-cent level at tick 8 and
+// stays until that level leaves the window, so the window reaches 55 ticks
+// behind best, not 63.
+void anchor_policy_at_w64() {
+  constexpr u32 W = 64;
+  SideLevels ask;
+  i64 anchor = SideLevels::kUnanchored;
+  auto put = [&](u32 px) { ask.insert(px, key_of(Side::Ask, px)); };
+  auto drop = [&](u32 px) { ask.erase(px, key_of(Side::Ask, px)); };
+
+  put(10000);
+  CHECK(!ask.recenter(anchor, W));  // first anchoring
+  CHECK_EQ(anchor, i64(10000 - 8 * 100));
+  put(15500);  // 55 ticks behind: tick 63, inside
+  put(15600);  // 56 ticks behind: tick 64, outside
+  CHECK(!ask.recenter(anchor, W));
+  CHECK_EQ(ask.overflow_at(anchor, W), u64(1));
+  CHECK_EQ(ask.overflow(W), u64(0));  // the lower bound misses it
+
+  put(9100);  // best moves 9 ticks below the anchor's 8
+  CHECK(ask.recenter(anchor, W));
+  CHECK_EQ(anchor, i64(9100 - 8 * 100));
+  CHECK_EQ(ask.overflow_at(anchor, W), u64(2));  // 15500 and 15600: window ends at 14600
+  drop(9100);  // best back at 10000, tick 17: inside, so the anchor stays
+  CHECK(!ask.recenter(anchor, W));
+  CHECK_EQ(anchor, i64(9100 - 8 * 100));
+  CHECK_EQ(ask.overflow_at(anchor, W), u64(2));
+  CHECK_EQ(ask.overflow(W), u64(0));
+
+  put(10001);  // non-whole-cent: always overflow, never moves the anchor
+  CHECK(!ask.recenter(anchor, W));
+  CHECK_EQ(ask.overflow_at(anchor, W), u64(3));
+
+  SideLevels bid;  // bid keys run the other way: a higher price is a smaller key
+  i64 bid_anchor = SideLevels::kUnanchored;
+  bid.insert(10000, key_of(Side::Bid, 10000));
+  CHECK(!bid.recenter(bid_anchor, W));
+  bid.insert(10800, key_of(Side::Bid, 10800));  // 8 ticks better: tick 0, inside
+  CHECK(!bid.recenter(bid_anchor, W));
+  bid.insert(10900, key_of(Side::Bid, 10900));  // 9 ticks better: outside
+  CHECK(bid.recenter(bid_anchor, W));
+  CHECK_EQ(bid.overflow_at(bid_anchor, W), u64(0));
+}
+
+// A feed whose only book message is rejected observes no assumption.
+void rejected_only() {
+  Feed feed;
+  feed.sys('Q').state(1, 'T').del(1, 7);
+  const Facts f = feed.run();
+  CHECK_EQ(f.rejected, u64(1));
+  CHECK_EQ(f.live_lookups, u64(0));
+  const auto t = findings(f);
+  CHECK(row(t, "frames").verdict == Verdict::pass);
+  CHECK(row(t, "v0").verdict == Verdict::fail);
+  for (const char* id : {"A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "shares"})
+    CHECK(row(t, id).verdict == Verdict::unmeasured);
+}
+
+// A9 passes only a replay that ran: counters read, the whole input decoded,
+// no book message rejected, at least one frame.
+void residency_verdicts() {
+  auto a9 = [](Residency r) {
+    Facts f;
+    f.residency = r;
+    return row(findings(f), "A9").verdict;
+  };
+  Residency clean;
+  clean.frames = 10;
+  clean.complete = true;
+  CHECK(a9(clean) == Verdict::pass);
+  Residency zero_length = clean;  // a two-byte zero-length frame: nothing replayed
+  zero_length.frames = 0;
+  zero_length.complete = false;
+  CHECK(a9(zero_length) == Verdict::fail);
+  Residency rejected = clean;
+  rejected.rejected = 1;
+  CHECK(a9(rejected) == Verdict::fail);
+  Residency empty = clean;
+  empty.frames = 0;
+  CHECK(a9(empty) == Verdict::unmeasured);
+  Residency unread = clean;
+  unread.counters_ok = false;
+  CHECK(a9(unread) == Verdict::unmeasured);
+  Residency faulted = clean;
+  faulted.replay.pageins = 1;
+  CHECK(a9(faulted) == Verdict::fail);
 }
 
 }  // namespace
@@ -252,4 +351,7 @@ int main() {
   older_ref_keeps_priority();
   broken_day();
   histogram_bounds();
+  residency_verdicts();
+  anchor_policy_at_w64();
+  rejected_only();
 }

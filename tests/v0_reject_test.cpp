@@ -48,6 +48,7 @@ static const Case kCases[] = {
     {"U wrong locate", [](Book& b) { return b.replace(2, 100, 200, 5, 50'000); }, &Violations::wrong_locate},
     {"U zero qty", [](Book& b) { return b.replace(1, 100, 200, 0, 50'000); }, &Violations::zero_qty},
     {"U new ref live", [](Book& b) { return b.replace(1, 100, 101, 5, 50'000); }, &Violations::duplicate_ref},
+    {"U new ref is the old ref", [](Book& b) { return b.replace(1, 100, 100, 5, 50'000); }, &Violations::duplicate_ref},
     {"U level total overflow, same price", [](Book& b) { return b.replace(1, 101, 201, 11, 50'100); },
      &Violations::level_overflow, [](Book& b) { return b.add(1, 200, Side::Ask, kMax - 10, 50'100); }},
     {"U level total overflow, new price", [](Book& b) { return b.replace(1, 100, 201, 11, 49'000); },

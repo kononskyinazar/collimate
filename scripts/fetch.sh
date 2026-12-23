@@ -6,7 +6,9 @@
 # Per day: resume the .gz download until it has the publisher's byte count,
 # `gzip -t` it (CRC-32 + length trailer), decompress once, then lock the
 # decompressed SHA-256, byte count, frame count and type histogram as one row
-# of data/MANIFEST.tsv. An existing row is verified, never rewritten; any
+# of data/MANIFEST.tsv. A new row is locked only after the raw file's SHA-256
+# matches a fresh `gzip -dc` of the verified .gz, and the manifest is replaced
+# by an atomic rename. An existing row is verified, never rewritten; any
 # mismatch fails loudly. Safe to rerun.
 #
 # NASDAQ's listing shows a .md5sum per file, but its IIS server answers 404
@@ -27,9 +29,10 @@ header=$'day\tgz_bytes\traw_bytes\traw_sha256\tframes\ttypes'
 die() { echo "fetch: $*" >&2; exit 1; }
 say() { echo "fetch: $*" >&2; }
 bytes_of() { if [[ -e $1 ]]; then wc -c <"$1" | tr -d ' '; else echo 0; fi; }
+# SHA-256 of the named file, or of stdin with no argument.
 sha256_of() {
-  if command -v openssl >/dev/null; then openssl dgst -sha256 -r "$1" | cut -d' ' -f1
-  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+  if command -v openssl >/dev/null; then openssl dgst -sha256 -r "$@" | cut -d' ' -f1
+  else shasum -a 256 "$@" | cut -d' ' -f1; fi
 }
 remote_bytes() {
   curl -fsSIL --retry 3 "$1" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }'
@@ -79,6 +82,12 @@ for day in "$@"; do
 
   say "$day: sha256 + frames"
   sha=$(sha256_of "$raw")
+  if [[ -z $row ]]; then
+    # Until the day has a row, only the verified .gz vouches for the raw file.
+    say "$day: no manifest row; checking $raw against gzip -dc $gz"
+    gz_sha=$(gzip -dc "$gz" | sha256_of)
+    [[ $gz_sha == "$sha" ]] || die "$day: $raw has sha256 $sha, gzip -dc $gz gives $gz_sha"
+  fi
   IFS=$'\t' read -r scanned frames types < <("$stats" --manifest "$raw")
   ((scanned == raw_bytes)) || die "$day: stats scanned $scanned bytes of $raw_bytes"
   line=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$day" "$want" "$raw_bytes" "$sha" "$frames" "$types")
@@ -91,9 +100,11 @@ for day in "$@"; do
     fi
     say "$day: verified against the manifest"
   else
-    { [[ -s $manifest ]] && tail -n +2 "$manifest"; echo "$line"; } | sort >"$manifest.part"
-    { echo "$header"; cat "$manifest.part"; } >"$manifest"
-    rm "$manifest.part"
+    {
+      echo "$header"
+      { [[ -s $manifest ]] && tail -n +2 "$manifest"; echo "$line"; } | sort
+    } >"$manifest.part"
+    mv "$manifest.part" "$manifest"
     say "$day: locked in the manifest"
   fi
 done
