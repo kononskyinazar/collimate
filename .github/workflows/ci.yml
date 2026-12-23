@@ -2,13 +2,14 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
   contents: read
 
 env:
-  # Every Clang job builds against libc++ 18: Clang 18 reports __cpp_concepts=201907L,
+  # The sanitizer job builds against libc++ 18: Clang 18 reports __cpp_concepts=201907L,
   # so libstdc++ hides std::expected and the configure probe fails.
   CLANG: clang++-18
 
