@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <limits>
 #include <list>
 #include <map>
 #include <unordered_map>
@@ -14,19 +13,18 @@
 
 namespace collimate {
 
-// Query views shared by every rung, so diff mode compares rungs with ==.
-// An absent level, empty side, or dead ref reads as all zeros.
+// Query views shared across rungs; absent levels, empty sides, and dead refs read as zeros.
 struct Top {
   u32 price;
   u64 qty;
-  friend bool operator==(const Top&, const Top&) = default;
+  bool operator==(const Top&) const = default;
 };
 
 struct LevelView {
   u64 qty;
   u64 head_ref;
   u64 tail_ref;
-  friend bool operator==(const LevelView&, const LevelView&) = default;
+  bool operator==(const LevelView&) const = default;
 };
 
 struct Links {
@@ -36,7 +34,7 @@ struct Links {
   u16 locate;
   Side side;
   bool live;
-  friend bool operator==(const Links&, const Links&) = default;
+  bool operator==(const Links&) const = default;
 };
 
 struct OrderRow {
@@ -45,11 +43,9 @@ struct OrderRow {
   u32 price;
   u64 ref;
   u32 qty;
-  friend bool operator==(const OrderRow&, const OrderRow&) = default;
+  bool operator==(const OrderRow&) const = default;
 };
 
-// The digest recomputed from a full walk; equals the incremental DigestSink
-// value whenever the book emitted faithful Deltas.
 template <class B>
 u64 walk_digest(const B& book) {
   u64 d = 0;
@@ -57,45 +53,42 @@ u64 walk_digest(const B& book) {
   return d;
 }
 
-// One counter per §5.3 check; a rejected message bumps exactly one.
+// One counter per SPEC §5.3 check; each rejected message increments one.
 struct Violations {
-  u64 bad_locate = 0;      // locate >= locate count
-  u64 unknown_ref = 0;     // E/C/X/D/U ref not live
-  u64 wrong_locate = 0;    // ref live on another locate (A6)
-  u64 bad_shares = 0;      // E/C/X shares outside [1, remaining]
-  u64 zero_qty = 0;        // A/F/U with qty 0
-  u64 level_overflow = 0;  // level total would exceed u32 (A4)
-  u64 duplicate_ref = 0;   // A/F/U new ref already live (A5)
+  u64 bad_locate = 0;
+  u64 unknown_ref = 0;
+  u64 wrong_locate = 0;
+  u64 bad_shares = 0;
+  u64 zero_qty = 0;
+  u64 level_overflow = 0;
+  u64 duplicate_ref = 0;
 
   u64 total() const noexcept {
     return bad_locate + unknown_ref + wrong_locate + bad_shares + zero_qty + level_overflow + duplicate_ref;
   }
-  friend bool operator==(const Violations&, const Violations&) = default;
+  bool operator==(const Violations&) const = default;
 };
 
-// Global share flow of accepted messages (SPEC §6.5).
+// Accepted share flow (SPEC §6.5).
 struct ShareFlow {
-  u64 added = 0;        // A + F + U-new
-  u64 executed = 0;     // E
-  u64 executed_px = 0;  // C
-  u64 cancelled = 0;    // X
-  u64 deleted = 0;      // D residual
-  u64 replaced = 0;     // U-old residual
-  friend bool operator==(const ShareFlow&, const ShareFlow&) = default;
+  u64 added = 0;
+  u64 executed = 0;
+  u64 executed_px = 0;
+  u64 cancelled = 0;
+  u64 deleted = 0;
+  u64 replaced = 0;
+  bool operator==(const ShareFlow&) const = default;
 };
 
-// SPEC §6.4: accepted E messages during continuous trading, and how many hit
-// the head of their level before the fill.
+// Accepted E messages during continuous trading (SPEC §6.4).
 struct ExecModel {
   u64 execs = 0;
   u64 at_head = 0;
-  friend bool operator==(const ExecModel&, const ExecModel&) = default;
+  bool operator==(const ExecModel&) const = default;
 };
 
-// v0: the oracle. Standard containers only and no code shared with the fast
-// rungs. Every message is fully validated before any mutation, so a rejected
-// message leaves the book unchanged and v0 can keep counting violations past
-// the first one.
+// Reference oracle using std containers only. Validates before mutating so a
+// rejected message leaves state unchanged and counting can continue.
 template <Sink S = NullSink>
 class V0Book {
   struct Resting {
@@ -117,8 +110,7 @@ class V0Book {
 
  public:
   explicit V0Book(std::size_t locate_count, S sink = {}) : books_(locate_count), sink_(std::move(sink)) {}
-  // refs_ holds iterators into the queues: a copy would point into the source
-  // book. A move transfers the list nodes, so the iterators stay valid.
+  // refs_ stores list iterators, which stay valid across move but not copy.
   V0Book(const V0Book&) = delete;
   V0Book& operator=(const V0Book&) = delete;
   V0Book(V0Book&&) = default;
@@ -134,9 +126,8 @@ class V0Book {
   }
 
   bool exec(u16 loc, u64 ref, u32 n, u64 match) {
-    Locator* o = find(loc, ref);
+    Locator* o = find_shares(loc, ref, n);
     if (!o) return false;
-    if (!shares_ok(*o, n)) return reject(violations_.bad_shares);
     if (continuous_) {
       ++model_.execs;
       model_.at_head += level_of(*o).queue.begin() == o->pos;
@@ -148,9 +139,8 @@ class V0Book {
   }
 
   bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) {
-    Locator* o = find(loc, ref);
+    Locator* o = find_shares(loc, ref, n);
     if (!o) return false;
-    if (!shares_ok(*o, n)) return reject(violations_.bad_shares);
     sink_.on_fill({ref, match, n, px, loc, o->side, printable});
     flow_.executed_px += n;
     reduce(ref, *o, n);
@@ -158,9 +148,8 @@ class V0Book {
   }
 
   bool cancel(u16 loc, u64 ref, u32 n) {
-    Locator* o = find(loc, ref);
+    Locator* o = find_shares(loc, ref, n);
     if (!o) return false;
-    if (!shares_ok(*o, n)) return reject(violations_.bad_shares);
     flow_.cancelled += n;
     reduce(ref, *o, n);
     return true;
@@ -175,7 +164,7 @@ class V0Book {
     return true;
   }
 
-  // new_ref == old_ref is a live duplicate too (SPEC 5.3).
+  // new_ref == old_ref is also rejected as a live duplicate (SPEC §5.3).
   bool replace(u16 loc, u64 old_ref, u64 new_ref, u32 qty, u32 px) {
     Locator* o = find(loc, old_ref);
     if (!o) return false;
@@ -191,8 +180,6 @@ class V0Book {
     return true;
   }
 
-  // The driver flips this from S/H state; E outside continuous trading is not
-  // part of the published exec_at_head share.
   void set_continuous_trading(bool on) noexcept { continuous_ = on; }
 
   Top top(u16 loc, Side s) const {
@@ -224,23 +211,18 @@ class V0Book {
 
   bool live(u64 ref) const { return refs_.contains(ref); }
   std::size_t live_orders() const noexcept { return refs_.size(); }
-  std::size_t locate_count() const noexcept { return books_.size(); }
 
-  // Visits one side best price first, ascending ref (priority) within a level.
   template <class F>
   void walk(u16 loc, Side s, F&& f) const {
     if (loc >= books_.size()) return;
     const Ladder& lad = ladder(loc, s);
-    auto visit = [&](const auto& kv) {
+    auto emit = [&](const auto& kv) {
       for (const Resting& r : kv.second.queue) f(OrderRow{loc, s, kv.first, r.ref, r.qty});
     };
-    if (s == Side::Bid)
-      std::for_each(lad.rbegin(), lad.rend(), visit);
-    else
-      std::for_each(lad.begin(), lad.end(), visit);
+    if (s == Side::Bid) std::for_each(lad.rbegin(), lad.rend(), emit);
+    else std::for_each(lad.begin(), lad.end(), emit);
   }
 
-  // Visits every live order: locate ascending, Bid then Ask.
   template <class F>
   void walk(F&& f) const {
     for (std::size_t loc = 0; loc < books_.size(); ++loc)
@@ -253,15 +235,11 @@ class V0Book {
     return n;
   }
 
-  // SPEC §6.5: added = E + C + X + D residual + U-old residual + live.
   bool reconciles() const {
     const ShareFlow& f = flow_;
     return f.added == f.executed + f.executed_px + f.cancelled + f.deleted + f.replaced + live_shares();
   }
 
-  // Structural self-check: no empty level, strictly ascending refs within a
-  // level, level totals equal their queues, and the ref index and the queues
-  // describe the same set of orders.
   bool consistent() const {
     std::size_t seen = 0;
     for (std::size_t loc = 0; loc < books_.size(); ++loc)
@@ -290,10 +268,7 @@ class V0Book {
   const S& sink() const noexcept { return sink_; }
 
  private:
-  static bool reject(u64& counter) noexcept {
-    ++counter;
-    return false;
-  }
+  static bool reject(u64& counter) noexcept { return ++counter, false; }
 
   Ladder& ladder(u16 loc, Side s) { return books_[loc][static_cast<std::size_t>(s)]; }
   const Ladder& ladder(u16 loc, Side s) const { return books_[loc][static_cast<std::size_t>(s)]; }
@@ -301,31 +276,27 @@ class V0Book {
   const Level& level_of(const Locator& o) const { return ladder(o.loc, o.side).at(o.price); }
 
   Locator* find(u16 loc, u64 ref) {
-    u64* failed = nullptr;
+    if (loc >= books_.size()) return ++violations_.bad_locate, nullptr;
     const auto it = refs_.find(ref);
-    if (loc >= books_.size())
-      failed = &violations_.bad_locate;
-    else if (it == refs_.end())
-      failed = &violations_.unknown_ref;
-    else if (it->second.loc != loc)
-      failed = &violations_.wrong_locate;
-    if (!failed) return &it->second;
-    ++*failed;
-    return nullptr;
+    if (it == refs_.end()) return ++violations_.unknown_ref, nullptr;
+    if (it->second.loc != loc) return ++violations_.wrong_locate, nullptr;
+    return &it->second;
   }
 
-  static bool shares_ok(const Locator& o, u32 n) noexcept { return n >= 1 && n <= o.pos->qty; }
+  Locator* find_shares(u16 loc, u64 ref, u32 n) {
+    Locator* o = find(loc, ref);
+    if (!o || (n >= 1 && n <= o->pos->qty)) return o;
+    return ++violations_.bad_shares, nullptr;
+  }
 
-  // Whether the level at px can take `add` more shares after giving up `leaving`.
   static bool fits(const Ladder& lad, u32 px, u32 leaving, u32 add) {
     const auto it = lad.find(px);
     const u64 now = it == lad.end() ? 0 : it->second.qty;
-    return now - leaving + add <= std::numeric_limits<u32>::max();
+    return now - leaving + add <= ~u32(0);
   }
 
-  // NASDAQ priority within a level is ascending ref (SPEC A1), not arrival:
-  // an order entered before the open arrives at the open with its older ref.
-  // Nearly every insert lands at the tail, so the search starts there.
+  // NASDAQ priority within a level is ascending ref (SPEC §5.2, A1). Most
+  // inserts land at the tail, so scan backward from end().
   void insert(u16 loc, u64 ref, Side s, u32 qty, u32 px) {
     Level& L = ladder(loc, s)[px];
     auto pos = L.queue.end();
