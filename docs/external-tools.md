@@ -55,8 +55,6 @@ python3 -m venv .ext/venv && .ext/venv/bin/pip install pytest
 (cd .ext/bbalouki-itch && ITCH_NO_CPP=1 ../venv/bin/python -m pytest -q tests)  # 100 passed
 ```
 
-Prefix sample: first 6,111,472 frames of 12302019 (200,000,045 bytes, SHA-256 `4620e56f2a0f9b0f942955157809b0df5d17dda47d441276724a008ecae3119e`).
-
 ### `itch-book` on real days
 
 ```text
