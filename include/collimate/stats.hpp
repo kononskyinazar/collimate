@@ -15,6 +15,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <cstdlib>
+#include <limits>
 
 #include "collimate/book.hpp"
 #include "collimate/wire.hpp"
@@ -154,7 +156,12 @@ class RingSim {
 
  private:
   u32& slot(u64 ref) noexcept { return slot_[static_cast<std::size_t>(ref & ((u64(1) << k_) - 1))]; }
-  u32 tag(u64 ref) const noexcept { return static_cast<u32>((ref >> k_) + 1); }
+  // u32 tags keep the 11 simulated rings at ~0.5 GB; real refs are < 2^34.
+  u32 tag(u64 ref) const noexcept {
+    const u64 t = (ref >> k_) + 1;
+    if (t > std::numeric_limits<u32>::max()) std::abort();
+    return static_cast<u32>(t);
+  }
 
   unsigned k_;
   std::vector<u32> slot_;
