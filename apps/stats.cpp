@@ -1,7 +1,7 @@
-// stats: W1 evidence for SPEC §6 assumptions A1..A9 on one ITCH day.
-//   stats [--no-residency] [--tsv PATH] FILE
-//   stats --window BYTES [--tsv PATH] FILE
-//   stats --manifest FILE
+// stats: W1 evidence for SPEC §6 assumptions A1..A9 on one ITCH day, as TSV on stdout.
+//   stats [--no-residency] FILE
+//   stats --window BYTES FILE    A9 only, on the first BYTES of FILE
+//   stats --manifest FILE        one data/MANIFEST.tsv row body, for scripts/fetch.sh
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -18,7 +18,6 @@
 #include <format>
 #include <optional>
 #include <string>
-#include <vector>
 
 #include "collimate/stats.hpp"
 
@@ -57,114 +56,69 @@ class Mapping {
   std::size_t n_ = 0;
 };
 
-u64 ms_since(std::chrono::steady_clock::time_point t0) {
-  return static_cast<u64>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+// Longest whole-frame prefix within `limit` bytes. A decode error keeps the
+// whole input, so the replay still reaches it and fails.
+wire::Bytes prefix(wire::Bytes b, u64 limit) {
+  u64 end = 0;
+  const wire::Result r = wire::scan(b, [&]<class M>(const M&) { return (end += 2 + M::length) <= limit; });
+  return !r && r.error().fault == wire::Fault::rejected ? b.first(static_cast<std::size_t>(r.error().offset)) : b;
 }
 
 #if defined(__APPLE__)
-rusage_info_v4 rusage_v4(bool& ok) {
-  rusage_info_v4 ri{};
-  ok = ::proc_pid_rusage(::getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri)) == 0 && ok;
-  return ri;
-}
-
-st::Usage sample(bool& ok) {
-  rusage ru{};
-  ok = ::getrusage(RUSAGE_SELF, &ru) == 0 && ok;
-  const rusage_info_v4 ri = rusage_v4(ok);
-  return {static_cast<u64>(ru.ru_majflt), ri.ri_pageins, ri.ri_diskio_bytesread};
-}
-
-// Longest whole-frame prefix within `limit` bytes. A limit covering the whole
-// file cuts nothing so EOF truncation still reaches scan().
-wire::Bytes prefix(wire::Bytes b, u64 limit) {
-  if (limit >= b.size()) return b;
-  std::size_t off = 0;
-  while (off + 2 <= b.size()) {
-    const std::size_t next = off + 2 + wire::detail::load_be<u16>(b.data() + off);
-    if (next > limit || next > b.size()) break;
-    off = next;
-  }
-  return b.first(off);
-}
-
-std::vector<u64> chunk_offsets(wire::Bytes b, u64 chunk) {
-  std::vector<u64> out{0};
-  u64 frame = 0;
-  for (std::size_t off = 0; off + 2 <= b.size();) {
-    off += 2 + wire::detail::load_be<u16>(b.data() + off);
-    if (++frame % chunk == 0 || off >= b.size()) out.push_back(off);
-  }
-  return out;
-}
-
-volatile u64 touched_sum;
-
-st::Residency measure_residency(wire::Bytes b, u64 file_bytes) {
-  constexpr u64 kChunk = u64(1) << 20;
+std::optional<st::Residency> measure_residency(wire::Bytes b, u64 file_bytes) {
+  using Clock = std::chrono::steady_clock;
+  auto ms_since = [](Clock::time_point t0) {
+    return static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
+  };
   st::Residency r;
+  auto sample = [&r] {
+    rusage ru{};
+    rusage_info_v4 ri{};
+    if (::getrusage(RUSAGE_SELF, &ru) != 0 ||
+        ::proc_pid_rusage(::getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri)) != 0)
+      r.counters_ok = false;
+    r.peak_rss_bytes = static_cast<u64>(ru.ru_maxrss);
+    r.resident_bytes_after = ri.ri_resident_size;
+    return st::Usage{static_cast<u64>(ru.ru_majflt), ri.ri_pageins, ri.ri_diskio_bytesread};
+  };
   r.file_bytes = file_bytes;
   r.mapped_bytes = b.size();
-  r.page_bytes = static_cast<u64>(::getpagesize());
   std::size_t mlen = sizeof r.memsize_bytes;
   ::sysctlbyname("hw.memsize", &r.memsize_bytes, &mlen, nullptr, 0);
-  r.chunk_frames = kChunk;
 
   ::madvise(const_cast<std::byte*>(b.data()), b.size(), MADV_WILLNEED);
-  const st::Usage u0 = sample(r.counters_ok);
-  auto t0 = std::chrono::steady_clock::now();
-  u64 touch = 0;
-  for (std::size_t off = 0; off < b.size(); off += r.page_bytes) touch += std::to_integer<u64>(b[off]);
-  touched_sum = touch;
+  const auto page = static_cast<std::size_t>(::getpagesize());
+  const st::Usage u0 = sample();
+  auto t0 = Clock::now();
+  for (std::size_t off = 0; off < b.size(); off += page) (void)*static_cast<const volatile std::byte*>(&b[off]);
   r.pretouch_ms = ms_since(t0);
-  const st::Usage u1 = sample(r.counters_ok);
+  const st::Usage u1 = sample();
   r.pretouch = u1 - u0;
 
-  std::vector<st::Usage> marks;
-  marks.reserve(b.size() / (kChunk * 16) + 16);
-  marks.push_back(u1);
-  u64 walkable = b.size();
-  {
-    const auto book = std::make_unique<V0Book<>>(st::kLocates);
-    u64 n = 0;
-    t0 = std::chrono::steady_clock::now();
-    const wire::Result res = wire::scan(b, [&]<class M>(const M& m) -> bool {
-      if constexpr (wire::BookMessage<M>) r.rejected += !wire::project(*book, m);
-      if (++n % kChunk == 0) marks.push_back(sample(r.counters_ok));
-      return true;
-    });
-    r.replay_ms = ms_since(t0);
-    if (n % kChunk != 0) marks.push_back(sample(r.counters_ok));
-    r.complete = res.has_value();
-    if (!res) walkable = res.error().offset;
-    r.frames = res.value_or(n);
-  }
-  r.replay = marks.back() - u1;
-
-  // Walk only the decoded prefix so a frame truncated at EOF is not read.
-  const std::vector<u64> offsets = chunk_offsets(b.first(static_cast<std::size_t>(walkable)), kChunk);
-  r.chunks = marks.size() - 1;
-  u64 start = 0;
-  for (u64 i = 0; i < r.chunks; ++i) {
-    if (!(marks[i + 1] - marks[i]).clean()) {
-      start = i + 1;
-      continue;
-    }
-    ++r.clean_chunks;
-    const u64 first = start * kChunk, end = std::min((i + 1) * kChunk, r.frames);
-    if (end - first > r.largest_clean.frames)
-      r.largest_clean = {first, end - first, offsets[start], offsets[i + 1] - offsets[start]};
-  }
-
-  rusage ru{};
-  ::getrusage(RUSAGE_SELF, &ru);
-  r.peak_rss_bytes = static_cast<u64>(ru.ru_maxrss);
-  bool ignored = true;
-  r.resident_bytes_after = rusage_v4(ignored).ri_resident_size;
+  V0Book<> book(st::kLocates);
+  t0 = Clock::now();
+  const wire::Result res = wire::scan(b, [&]<class M>(const M& m) {
+    if constexpr (wire::BookMessage<M>) r.rejected += !wire::project(book, m);
+    return true;
+  });
+  r.replay_ms = ms_since(t0);
+  r.replay = sample() - u1;
+  r.complete = res.has_value();
+  r.frames = res ? *res : res.error().frame;
   return r;
 }
+#else
+std::optional<st::Residency> measure_residency(wire::Bytes, u64) {
+  std::fputs("stats: A9 needs proc_pid_rusage (macOS); not measured\n", stderr);
+  return std::nullopt;
+}
 #endif
+
+int decode_failed(const wire::Error& e) {
+  std::fprintf(stderr, "stats: decode error at frame %llu offset %llu\n", static_cast<unsigned long long>(e.frame),
+               static_cast<unsigned long long>(e.offset));
+  return 1;
+}
 
 int manifest(wire::Bytes b) {
   std::array<u64, 128> types{};
@@ -172,11 +126,7 @@ int manifest(wire::Bytes b) {
     ++types[static_cast<u8>(M::tag)];
     return true;
   });
-  if (!r) {
-    std::fprintf(stderr, "stats: decode error at frame %llu offset %llu\n",
-                 static_cast<unsigned long long>(r.error().frame), static_cast<unsigned long long>(r.error().offset));
-    return 1;
-  }
+  if (!r) return decode_failed(r.error());
   std::string hist;
   for (const wire::Spec& s : wire::specs)
     hist += std::format("{}{}={}", hist.empty() ? "" : ",", s.tag, types[static_cast<u8>(s.tag)]);
@@ -184,28 +134,8 @@ int manifest(wire::Bytes b) {
   return 0;
 }
 
-void print(const std::vector<st::Finding>& table, const char* path) {
-  std::printf("collimate stats: %s\n\n", path);
-  for (const st::Finding& f : table)
-    std::printf("  %-13s %-10s %s\n", f.id.c_str(), st::name(f.verdict), f.claim.c_str());
-  for (const st::Finding& f : table) {
-    std::printf("\n[%s] %s: %s\n", f.id.c_str(), st::name(f.verdict), f.claim.c_str());
-    for (const st::Number& n : f.numbers)
-      std::printf("  %-36s %llu\n", n.key.c_str(), static_cast<unsigned long long>(n.value));
-    for (const std::string& s : f.notes) std::printf("  - %s\n", s.c_str());
-  }
-}
-
-bool write_tsv(const std::vector<st::Finding>& table, const char* path, const char* input) {
-  FILE* out = std::fopen(path, "w");
-  if (!out) return false;
-  std::fprintf(out, "file\t%s\n", input);
-  for (const st::Finding& f : table) {
-    std::fprintf(out, "%s.verdict\t%s\n", f.id.c_str(), st::name(f.verdict));
-    for (const st::Number& n : f.numbers)
-      std::fprintf(out, "%s\t%llu\n", n.key.c_str(), static_cast<unsigned long long>(n.value));
-  }
-  return std::fclose(out) == 0;
+void print(const st::Report& r) {
+  for (const auto& [key, value] : r.rows) std::printf("%s\t%s\n", key.c_str(), value.c_str());
 }
 
 }  // namespace
@@ -213,63 +143,38 @@ bool write_tsv(const std::vector<st::Finding>& table, const char* path, const ch
 int main(int argc, char** argv) {
   bool residency = true, manifest_mode = false;
   std::optional<u64> window;
-  const char *tsv = nullptr, *path = nullptr;
+  const char* path = nullptr;
   for (int i = 1; i < argc; ++i) {
     const std::string_view a = argv[i];
     if (a == "--no-residency") residency = false;
     else if (a == "--manifest") manifest_mode = true;
-    else if (a == "--tsv" && i + 1 < argc) tsv = argv[++i];
     else if (a == "--window" && i + 1 < argc) window = std::strtoull(argv[++i], nullptr, 10);
     else if (!path && !a.starts_with("--")) path = argv[i];
     else path = nullptr, i = argc;
   }
   if (!path) {
-    std::fputs("usage: stats [--no-residency] [--tsv PATH] FILE\n"
-               "       stats --window BYTES [--tsv PATH] FILE\n"
+    std::fputs("usage: stats [--no-residency] FILE\n"
+               "       stats --window BYTES FILE\n"
                "       stats --manifest FILE\n",
                stderr);
     return 2;
   }
   const Mapping map(path);
-  if (manifest_mode) return manifest(map.bytes());
-#if defined(__APPLE__)
+  const wire::Bytes bytes = map.bytes();
+  if (manifest_mode) return manifest(bytes);
+
+  std::printf("file\t%s\n", path);
   if (window) {
-    st::Facts facts;
-    facts.residency = measure_residency(prefix(map.bytes(), *window), map.bytes().size());
-    std::vector<st::Finding> table = st::findings(facts);
-    std::erase_if(table, [](const st::Finding& f) { return f.id != "A9"; });
-    print(table, path);
-    if (tsv && !write_tsv(table, tsv, path)) return 2;
-    const st::Residency& r = *facts.residency;
-    return r.counters_ok && r.frames != 0 && r.complete && r.rejected == 0 ? 0 : 1;
+    const auto r = measure_residency(prefix(bytes, *window), bytes.size());
+    if (!r) return 1;
+    print(st::report(*r));
+    return r->counters_ok && r->frames != 0 && r->complete && r->rejected == 0 ? 0 : 1;
   }
-#endif
+  if (residency)
+    if (const auto r = measure_residency(bytes, bytes.size())) print(st::report(*r));
 
-  std::optional<st::Residency> res;
-#if defined(__APPLE__)
-  if (residency) res = measure_residency(map.bytes(), map.bytes().size());
-#else
-  if (residency) std::fputs("stats: A9 needs proc_pid_rusage (macOS); not measured\n", stderr);
-#endif
-
-  const auto t0 = std::chrono::steady_clock::now();
-  st::Facts facts = st::analyze(map.bytes());
-  const u64 stats_ms = ms_since(t0);
-  facts.residency = res;
-
-  std::vector<st::Finding> table = st::findings(facts);
-  st::Finding& rt = table.emplace_back(st::Finding{"runtime", "wall time of this run", st::Verdict::info, {}, {}});
-  rt.numbers = {{"runtime.stats_pass_ms", stats_ms},
-                {"runtime.stats_pass_ns_per_frame", facts.frames ? stats_ms * 1'000'000 / facts.frames : 0}};
-  if (res)
-    rt.numbers.push_back({"runtime.v0_replay_ns_per_frame", res->frames ? res->replay_ms * 1'000'000 / res->frames : 0});
-
-  print(table, path);
-  if (tsv && !write_tsv(table, tsv, path)) {
-    std::fprintf(stderr, "stats: cannot write %s\n", tsv);
-    return 2;
-  }
-  if (facts.rejected)
-    std::fprintf(stderr, "stats: v0 rejected %llu book messages\n", static_cast<unsigned long long>(facts.rejected));
-  return facts.decode_error || facts.rejected ? 1 : 0;
+  const st::Facts facts = st::analyze(bytes);
+  print(st::report(facts));
+  if (facts.decode_error) return decode_failed(*facts.decode_error);
+  return facts.rejected ? 1 : 0;
 }
