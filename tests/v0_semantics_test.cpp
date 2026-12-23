@@ -196,18 +196,6 @@ static void replace_to_new_price_inherits_side_and_locate() {
   CHECK(b.top(L, Side::Bid) == (Top{8000, 100}));
 }
 
-// Priority is the ref, so the same ref goes back to the same place.
-static void replace_onto_same_ref_is_remove_then_add() {
-  Book b(4);
-  CHECK(b.add(L, 1, Side::Bid, 100, 5000));
-  CHECK(b.add(L, 2, Side::Bid, 100, 5000));
-  CHECK(b.replace(L, 1, 1, 30, 5000));
-  settled(b);
-  CHECK(queue_at(b, L, Side::Bid, 5000) == (V{1, 2}));
-  CHECK(b.level(L, Side::Bid, 5000) == (LevelView{130, 1, 2}));
-  CHECK_EQ(b.shares().replaced, u64{100});
-}
-
 static void add_with_older_ref_lands_mid_queue() {
   Book b(4);
   CHECK(b.add(L, 10, Side::Ask, 100, 5000));
@@ -371,7 +359,6 @@ int main() {
   replace_same_price_with_newest_ref_goes_to_tail();
   replace_sole_order_at_same_price_keeps_the_level();
   replace_to_new_price_inherits_side_and_locate();
-  replace_onto_same_ref_is_remove_then_add();
   add_with_older_ref_lands_mid_queue();
   add_with_oldest_ref_lands_at_head();
   replace_to_ref_older_than_tail_lands_by_ref();

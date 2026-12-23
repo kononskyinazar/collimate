@@ -175,12 +175,12 @@ class V0Book {
     return true;
   }
 
-  // Remove-then-add, so new_ref == old_ref is not a duplicate.
+  // new_ref == old_ref is a live duplicate too (SPEC 5.3).
   bool replace(u16 loc, u64 old_ref, u64 new_ref, u32 qty, u32 px) {
     Locator* o = find(loc, old_ref);
     if (!o) return false;
     if (qty == 0) return reject(violations_.zero_qty);
-    if (new_ref != old_ref && refs_.contains(new_ref)) return reject(violations_.duplicate_ref);
+    if (refs_.contains(new_ref)) return reject(violations_.duplicate_ref);
     const u32 residual = o->pos->qty;
     if (!fits(ladder(loc, o->side), px, o->price == px ? residual : 0, qty))
       return reject(violations_.level_overflow);
