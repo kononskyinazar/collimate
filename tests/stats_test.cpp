@@ -308,6 +308,32 @@ void anchor_policy_at_w64() {
   CHECK_EQ(bid.overflow_at(bid_anchor, W), u64(0));
 }
 
+// A2 and A8 sample a price only once the book accepts its message, against
+// the side's best before it.
+void rejected_prices_are_not_samples() {
+  Feed only_rejected;
+  only_rejected.add(1, 1, Side::Ask, 0, 10000);  // zero quantity
+  const auto t = findings(only_rejected.run());
+  CHECK(row(t, "v0").verdict == Verdict::fail);
+  CHECK(row(t, "A2").verdict == Verdict::unmeasured);
+  CHECK(row(t, "A8").verdict == Verdict::unmeasured);
+
+  Feed feed;
+  feed.add(1, 1, Side::Ask, 100, 10000)  // empty side
+      .add(1, 2, Side::Ask, 0, 10100)    // zero quantity
+      .add(1, 3, Side::Ask, 0, 10050)    // zero quantity, sub-penny
+      .replace(1, 9, 10, 100, 10200)     // unknown ref
+      .replace(1, 1, 4, 100, 10300);     // accepted: 3 ticks behind the best before it, its own old order
+  const Facts f = feed.run();
+  CHECK_EQ(f.rejected, u64(3));
+  CHECK_EQ(f.priced, u64(2));
+  CHECK_EQ(f.priced_ge_dollar_whole, u64(2));
+  CHECK_EQ(f.dist_sub_penny, u64(0));
+  CHECK_EQ(f.dist_empty_side, u64(1));
+  CHECK_EQ(f.distance.count(), u64(1));
+  CHECK_EQ(f.distance.max(), u64(3));
+}
+
 // A partial cancel is a ring lookup but no removal: the ring gate has
 // evidence, SPEC A3's removal claim has none.
 void lookup_without_removal() {
@@ -411,5 +437,6 @@ int main() {
   anchor_policy_at_w64();
   sub_cent_best_recenters();
   lookup_without_removal();
+  rejected_prices_are_not_samples();
   rejected_only();
 }

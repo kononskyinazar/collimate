@@ -288,7 +288,7 @@ struct Facts {
   bool reuse_exact = true;
   std::optional<RefStep> first_non_increasing;
 
-  // A2: A/F/U prices (U only when its old ref is live)
+  // A2: prices of A/F/U the book accepted
   u64 priced = 0, priced_ge_dollar = 0, priced_ge_dollar_whole = 0;
 
   // A3: the ring itself, per k. At each removal (D, E/C/X to zero, U-old):
@@ -310,7 +310,7 @@ struct Facts {
   std::array<u64, kWindows.size()> policy_peak_overflow{}, policy_recenters{};  // SPEC 5.4 anchor policy
   std::array<u16, kWindows.size()> policy_peak_overflow_loc{};
 
-  // A8: whole-cent A/F/U prices against the side's best before the message
+  // A8: whole-cent accepted A/F/U prices against the side's best before the message
   Histogram distance, distance_continuous;
   u64 dist_sub_penny = 0, dist_empty_side = 0, dist_improves = 0;
 
@@ -400,13 +400,18 @@ class Analyzer {
     const u16 loc = m.locate();
     if constexpr (std::same_as<M, wire::AddOrder> || std::same_as<M, wire::AddOrderMpid>) {
       issue(loc, m.ref(), M::tag, frame, m.timestamp());
-      priced(loc, m.side(), m.price());
-      return inserted(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
+      const PricePoint p = price_point(loc, m.side(), m.price());
+      const bool ok = inserted(wire::project(book_, m), m.ref(), M::tag, frame, m.timestamp());
+      if (ok) priced(p);
+      return ok;
     } else if constexpr (std::same_as<M, wire::OrderReplace>) {
       lookup(m.ref());
       issue(loc, m.new_ref(), M::tag, frame, m.timestamp());
-      if (const Links o = book_.links(m.ref()); o.live && o.locate == loc) priced(loc, o.side, m.price());
-      return inserted(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
+      const Links o = book_.links(m.ref());
+      const PricePoint p = price_point(loc, o.side, m.price());
+      const bool ok = inserted(wire::project(book_, m), m.new_ref(), M::tag, frame, m.timestamp());
+      if (ok) priced(p);
+      return ok;
     }
     lookup(m.ref());
     if constexpr (std::same_as<M, wire::OrderExecuted>) {
@@ -487,25 +492,35 @@ class Analyzer {
     seen_[w] |= bit;
   }
 
-  void priced(u16 loc, Side s, u32 px) {
+  // An A/F/U price and its side's best before the book applies the message;
+  // A2 and A8 count it only once the book accepts the message.
+  struct PricePoint {
+    u16 loc;
+    u32 px, key;
+    std::optional<u32> best;
+  };
+  PricePoint price_point(u16 loc, Side s, u32 px) const {
+    const SideLevels& L = sides_[loc][static_cast<std::size_t>(s)];
+    return {loc, px, key_of(s, px), L.empty() ? std::nullopt : std::optional(L.best())};
+  }
+
+  void priced(const PricePoint& p) {
     ++f_.priced;
-    if (px >= kDollar) {
+    if (p.px >= kDollar) {
       ++f_.priced_ge_dollar;
-      f_.priced_ge_dollar_whole += px % kCent == 0;
+      f_.priced_ge_dollar_whole += p.px % kCent == 0;
     }
-    if (px % kCent != 0) {
+    if (p.px % kCent != 0) {
       ++f_.dist_sub_penny;
       return;
     }
-    const SideLevels& L = sides_[loc][static_cast<std::size_t>(s)];
-    if (L.empty()) {
+    if (!p.best) {
       ++f_.dist_empty_side;
       return;
     }
-    const u32 best = L.best(), key = key_of(s, px);
-    f_.dist_improves += key < best;
-    f_.distance.add(ticks_from_best(best, key));
-    if (gate_.continuous(loc)) f_.distance_continuous.add(ticks_from_best(best, key));
+    f_.dist_improves += p.key < *p.best;
+    f_.distance.add(ticks_from_best(*p.best, p.key));
+    if (gate_.continuous(p.loc)) f_.distance_continuous.add(ticks_from_best(*p.best, p.key));
   }
 
   void on_delta(const Delta& d) {
@@ -847,7 +862,7 @@ inline std::vector<Finding> findings(const Facts& f) {
                                        {"a8.excluded_sub_penny", f.dist_sub_penny},
                                        {"a8.excluded_empty_side", f.dist_empty_side}});
     r.notes.push_back("distance = ceil((key(px) - best_key)/100) ticks of $0.01 against the side's best before the "
-                      "message, 0 when at or better than best; whole-cent prices on a non-empty side only");
+                      "message, 0 when at or better than best; whole-cent prices of accepted A/F/U on a non-empty side only");
     r.notes.push_back("W_rule = smallest pow2 in 64..4096 with >= 99.9% of distances < W (0 = none); a8.W clamps to "
                       "4096 as SPEC 5.4 says; continuous = the exec_at_head gate held for the stock");
   }
