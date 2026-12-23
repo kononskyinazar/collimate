@@ -14,7 +14,7 @@ header=$'day\tgz_bytes\traw_bytes\traw_sha256\tframes\ttypes'
 
 die() { echo "fetch: $*" >&2; exit 1; }
 say() { echo "fetch: $*" >&2; }
-bytes_of() { [[ -e $1 ]] && wc -c <"$1" | tr -d ' ' || echo 0; }
+bytes_of() { if [[ -e $1 ]]; then wc -c <"$1" | tr -d ' '; else echo 0; fi; }
 sha256_of() {
   if command -v openssl >/dev/null; then openssl dgst -sha256 -r "$@" | cut -d' ' -f1
   else shasum -a 256 "$@" | cut -d' ' -f1; fi
@@ -22,37 +22,27 @@ sha256_of() {
 remote_bytes() {
   curl -fsSIL --retry 3 "$1" | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n }'
 }
-manifest_row() { [[ -f $manifest ]] && awk -F'\t' -v d="$1" '$1 == d' "$manifest" || true; }
-
-# mkdir is atomic on macOS (no flock(1)).
-lock=$manifest.lock locked='' tmp=''
-cleanup() {
-  [[ -n $tmp ]] && rm -f "$tmp"
-  [[ -n $locked ]] && rmdir "$lock"
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-lock_manifest() {
-  local tries=0
-  until mkdir "$lock" 2>/dev/null; do
-    ((++tries < 60)) || die "$lock held for 60 s; remove it if no fetch is running"
-    sleep 1
-  done
-  locked=1
-}
-# Clear locked first so a signal leaves a stale lock rather than removing another run's lock.
-unlock_manifest() { locked=''; rmdir "$lock"; }
 
 [[ -x $stats ]] || die "$stats not built (cmake --preset release && cmake --build --preset release)"
 [[ $# -gt 0 ]] || die "usage: scripts/fetch.sh MMDDYYYY [MMDDYYYY ...]"
 mkdir -p "$data" "$(dirname "$manifest")"
 
+lock=$manifest.lock tmp=''
+mkdir "$lock" 2>/dev/null || die "another fetch is running; if it was killed, remove $lock with rmdir"
+cleanup() {
+  [[ -z $tmp ]] || rm -f "$tmp"
+  rmdir "$lock"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 for day in "$@"; do
   [[ $day =~ ^[0-9]{8}$ ]] || die "$day: expected MMDDYYYY"
   name=$day.NASDAQ_ITCH50
   gz=$data/$name.gz raw=$data/$name url=$base/$name.gz
-  row=$(manifest_row "$day")
+  row=''
+  if [[ -f $manifest ]]; then row=$(awk -F'\t' -v d="$day" '$1 == d' "$manifest"); fi
 
   want=$(remote_bytes "$url" || true)
   if [[ -z $want ]]; then
@@ -77,8 +67,10 @@ for day in "$@"; do
 
   if [[ ! -e $raw ]]; then
     say "$day: decompressing"
-    gzip -dc "$gz" >"$raw.part"
-    mv "$raw.part" "$raw"
+    tmp=$raw.part
+    gzip -dc "$gz" >"$tmp"
+    mv "$tmp" "$raw"
+    tmp=''
   fi
   raw_bytes=$(bytes_of "$raw")
   isize=$(tail -c 4 "$gz" | od -An -tu4 | tr -d ' ')
@@ -95,8 +87,6 @@ for day in "$@"; do
   ((scanned == raw_bytes)) || die "$day: stats scanned $scanned bytes of $raw_bytes"
   line=$(printf '%s\t%s\t%s\t%s\t%s\t%s' "$day" "$want" "$raw_bytes" "$sha" "$frames" "$types")
 
-  lock_manifest
-  row=$(manifest_row "$day")
   if [[ -n $row ]]; then
     if [[ $row != "$line" ]]; then
       echo "fetch: $day: MISMATCH against $manifest" >&2
@@ -112,5 +102,4 @@ for day in "$@"; do
     tmp=''
     say "$day: locked in manifest"
   fi
-  unlock_manifest
 done
