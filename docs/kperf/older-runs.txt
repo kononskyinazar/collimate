@@ -1,0 +1,199 @@
+Check tables from the 11 older W1 gate runs on the M5 (SPEC §3).
+
+== kt1: ARM events, minimum of 3
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000106500       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75521550         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67108871         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582918         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12582918         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587934         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12601525         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12816348         12582912 +-3%                PASS
+add chain cycles / elapsed               4.463 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.000            0.400..0.600                 FAIL
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          1.000            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: PARTIAL
+
+== kt2: ARM events, minimum of 3
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000128983       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75521613         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67108871         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582908         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12582918         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587952         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12598093         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12817598         12582912 +-3%                PASS
+add chain cycles / elapsed               4.463 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.500            0.400..0.600                 PASS
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          1.000            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: PASS
+
+== kt3: ARM events, minimum of 3
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000114810       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75521550         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67108871         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582918         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12582918         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587934         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12598077         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12806292         12582912 +-3%                PASS
+add chain cycles / elapsed               4.462 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.500            0.400..0.600                 PASS
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          0.000            >= 0.800                     FAIL
+L1D refills grow with footprint          no               non-decreasing (0.050 slack) FAIL
+kperf gate: PARTIAL
+
+== kt4: ARM events, minimum of 3
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000109465       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75526987         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67113897         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582918         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12586227         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587981         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12598005         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12806816         12582912 +-3%                PASS
+add chain cycles / elapsed               4.462 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.000            0.400..0.600                 FAIL
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          1.000            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: PARTIAL
+
+== kt5: ARM events, minimum of 3
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000099626       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75521641         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67112180         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582918         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12582928         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587944         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12598005         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12826094         12582912 +-3%                PASS
+add chain cycles / elapsed               4.463 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.500            0.400..0.600                 PASS
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          0.000            >= 0.800                     FAIL
+L1D refills grow with footprint          no               non-decreasing (0.050 slack) FAIL
+kperf gate: PARTIAL
+
+== kt6: ARM events, minimum of 3
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000114130       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75521560         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67117551         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582928         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12582928         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12593088         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12598096         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12788772         12582912 +-3%                PASS
+add chain cycles / elapsed               4.459 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.000            0.400..0.600                 FAIL
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          1.000            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: PARTIAL
+
+== kn1: native events, single sample
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000260365       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75525313         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67753168         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582907         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12587942         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587951         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12598119         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12856574         12582912 +-3%                PASS
+add chain cycles / elapsed               4.246 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.000            0.400..0.600                 FAIL
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          0.999            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: FAIL
+
+== kn2: native events, single sample
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000130283       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75560213         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67746642         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12587961         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12591612         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587970         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12611339         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12798898         12582912 +-3%                PASS
+add chain cycles / elapsed               4.461 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.000            0.400..0.600                 FAIL
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          0.999            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: FAIL
+
+== kn3: native events, single sample
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000241066       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75543561         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 68006876         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12582917         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12587980         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12595158         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12603038         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12808725         12582912 +-3%                PASS
+add chain cycles / elapsed               4.452 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.499            0.400..0.600                 PASS
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          0.000            >= 0.800                     FAIL
+L1D refills grow with footprint          no               non-decreasing (0.050 slack) FAIL
+kperf gate: FAIL
+
+== kn4: native events, single sample
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000162711       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75544641         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 67723201         67108864 +-3%                PASS
+chase 16 KiB (3 insn/step) instructions  12593343         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12582917         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12592475         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12599238         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 13110338         12582912 +-3%                FAIL
+add chain cycles / elapsed               4.462 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.000            0.400..0.600                 FAIL
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          0.999            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: FAIL
+
+== kn5: native events, single sample
+check                                    measured         expected                     result
+add chain (10 insn/iter) instructions    1000137351       1000000000 +-3%              PASS
+branch, random (4-5 insn/iter) instructions 75528358         75501422 +-3%                PASS
+branch, all zero (4 insn/iter) instructions 70198717         67108864 +-3%                FAIL
+chase 16 KiB (3 insn/step) instructions  12587951         12582912 +-3%                PASS
+chase 64 KiB (3 insn/step) instructions  12582917         12582912 +-3%                PASS
+chase 1024 KiB (3 insn/step) instructions 12587970         12582912 +-3%                PASS
+chase 8192 KiB (3 insn/step) instructions 12598458         12582912 +-3%                PASS
+chase 65536 KiB (3 insn/step) instructions 12793807         12582912 +-3%                PASS
+add chain cycles / elapsed               4.462 GHz        0.500..6.000 GHz             PASS
+random branch misses / branch            0.000            0.400..0.600                 FAIL
+all-zero branch misses / branch          0.000            < 0.010                      PASS
+chase 16 KiB L1D refills / step          0.000            < 0.050                      PASS
+chase 64 MiB L1D refills / step          0.999            >= 0.800                     PASS
+L1D refills grow with footprint          yes              non-decreasing (0.050 slack) PASS
+kperf gate: FAIL

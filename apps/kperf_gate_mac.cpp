@@ -6,11 +6,11 @@
 
 #include <mach/mach_time.h>
 #include <pthread.h>
-#include <sys/sysctl.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <bit>
+#include <bitset>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -92,39 +92,61 @@ void print_error(const char* what, const pmu::Error& e) {
 
 mach_timebase_info_data_t tb{};
 
+struct Repeat {
+  u64 ns;
+  Counts before, after;
+};
+
+using Events = std::bitset<pmu::event_count>;
+
 struct Sample {
+  std::array<Repeat, 3> raw;
   u64 ns;
   Counts d;
+  Events invalid;
 };
 
 template <class F>
-Sample sample(const pmu::Session* s, F&& work) {
-  auto read = [&] {
-    Counts c{};
-    if (s) {
-      auto r = s->read();
-      if (!r) throw Failure{r.error()};
-      c = *r;
-    }
-    return c;
+Sample measure(const pmu::Session* s, F&& work, const Sample* overhead = nullptr) {
+  auto read = [&]() -> Counts {
+    if (!s) return {};
+    auto r = s->read();
+    if (!r) throw Failure{r.error()};
+    return *r;
   };
-  const Counts a = read();
-  const u64 t0 = mach_absolute_time();
-  work();
-  const u64 t1 = mach_absolute_time();
-  return {(t1 - t0) * tb.numer / tb.denom, pmu::delta(read(), a)};
+  Sample x{};
+  for (auto& r : x.raw) {
+    r.before = read();
+    const u64 start = mach_absolute_time();
+    work();
+    r.ns = (mach_absolute_time() - start) * tb.numer / tb.denom;
+    r.after = read();
+  }
+  auto median = [&](auto value) {
+    std::array v{value(x.raw[0]), value(x.raw[1]), value(x.raw[2])};
+    std::ranges::sort(v);
+    return v[1];
+  };
+  x.ns = median([](const Repeat& r) { return r.ns; });
+  for (std::size_t e = 0; e < pmu::event_count; ++e) {
+    x.invalid[e] = (overhead && overhead->invalid[e]) ||
+                   std::ranges::any_of(x.raw, [e](const Repeat& r) { return r.after[e] < r.before[e]; });
+    if (x.invalid[e]) continue;
+    const u64 count = median([e](const Repeat& r) { return r.after[e] - r.before[e]; });
+    const u64 cost = overhead ? overhead->d[e] : 0;
+    x.d[e] = count > cost ? count - cost : 0;
+  }
+  return x;
 }
 
-// Minimum over repeats removes interrupt and preemption noise.
-template <class F>
-Sample best_of(const pmu::Session* s, F&& work, int repeats = 3) {
-  Sample best = sample(s, work);
-  for (int i = 1; i < repeats; ++i) {
-    const Sample x = sample(s, work);
-    best.ns = std::min(best.ns, x.ns);
-    for (std::size_t e = 0; e < pmu::event_count; ++e) best.d[e] = std::min(best.d[e], x.d[e]);
+void print_raw(const std::string& name, const Sample& x, Events failed) {
+  for (std::size_t e = 0; e < pmu::event_count; ++e) {
+    if (!failed[e]) continue;
+    std::printf("%s %s", name.c_str(), pmu::event_names[e]);
+    for (const auto& r : x.raw)
+      std::printf(" %llu->%llu%s", r.before[e], r.after[e], r.after[e] < r.before[e] ? "(INVALID)" : "");
+    std::printf("\n");
   }
-  return best;
 }
 
 std::string milli(u64 num, u64 den) {
@@ -139,20 +161,9 @@ struct Row {
   Sample s;
 };
 
-struct Check {
-  std::string what, got, want;
-  bool ok, fixed = false;
-};
-
 bool within(u64 got, u64 want, u64 pct) {
   const u64 diff = got > want ? got - want : want - got;
   return diff * 100 <= want * pct;
-}
-
-int cpc_secure() {
-  int v = -1;
-  std::size_t n = sizeof v;
-  return sysctlbyname("kern.cpc.secure", &v, &n, nullptr, 0) == 0 ? v : -1;
 }
 
 int run(const pmu::Session* s) {
@@ -167,23 +178,19 @@ int run(const pmu::Session* s) {
     ones += static_cast<u64>(std::popcount(w));
   }
 
-  const Sample empty = best_of(s, [] {});
-  auto measure = [&](auto&& work) {
-    Sample x = best_of(s, work);
-    x.d = pmu::delta(x.d, empty.d);
-    return x;
-  };
+  const Sample empty = measure(s, [] {});
+  auto net = [&](auto work) { return measure(s, work, &empty); };
 
   std::vector<Row> rows;
   add_chain(add_iters / 10);
-  rows.push_back({"add chain (10 insn/iter)", add_iters, measure([&] { add_chain(add_iters); })});
-  rows.push_back({"branch, random (4-5 insn/iter)", branch_n, measure([&] { branchy(random_bits.data(), branch_n); })});
-  rows.push_back({"branch, all zero (4 insn/iter)", branch_n, measure([&] { branchy(zeros.data(), branch_n); })});
+  rows.push_back({"add chain (10 insn/iter)", add_iters, net([&] { add_chain(add_iters); })});
+  rows.push_back({"branch, random (4-5 insn/iter)", branch_n, net([&] { branchy(random_bits.data(), branch_n); })});
+  rows.push_back({"branch, all zero (4 insn/iter)", branch_n, net([&] { branchy(zeros.data(), branch_n); })});
   for (std::size_t bytes : footprints) {
     auto nodes = ring(bytes / sizeof(Node), bytes);
     chase(nodes.data(), nodes.size());
     rows.push_back({std::format("chase {} KiB (3 insn/step)", bytes >> 10), chase_steps,
-                    measure([&] { chase(nodes.data(), chase_steps); })});
+                    net([&] { chase(nodes.data(), chase_steps); })});
   }
 
   if (!s) {
@@ -198,25 +205,31 @@ int run(const pmu::Session* s) {
 
   if (auto r = s->armed(); !r) throw Failure{r.error()};
 
-  std::printf("\nper unit (iteration or step), empty read pair subtracted\n%-34s %10s %9s %9s %9s %9s %9s\n",
+  std::printf("\nmedian of 3 per unit (iteration or step), empty read pair subtracted\n%-34s %10s %9s %9s %9s %9s %9s\n",
               "workload", "ns", "cycles", "insn", "br_mis", "l1d_refl", "l1d_lmis");
+  Events invalid;
   for (const auto& r : rows) {
+    invalid |= r.s.invalid;
     std::printf("%-34s %10s", r.name.c_str(), milli(r.s.ns, r.units).c_str());
-    for (std::size_t e = 0; e < pmu::event_count; ++e) std::printf(" %9s", milli(r.s.d[e], r.units).c_str());
+    for (std::size_t e = 0; e < pmu::event_count; ++e)
+      std::printf(" %9s", r.s.invalid[e] ? "INVALID" : milli(r.s.d[e], r.units).c_str());
     std::printf("\n");
   }
   std::printf("empty read pair:");
   for (std::size_t i = 0; i < pmu::event_count; ++i)
-    std::printf(" %s=%llu", pmu::event_names[i], static_cast<unsigned long long>(empty.d[i]));
+    std::printf(" %s=%s", pmu::event_names[i], empty.invalid[i] ? "INVALID" : std::to_string(empty.d[i]).c_str());
   std::printf("\n");
 
-  std::vector<Check> checks;
-  auto add_check = [&](std::string what, std::string got, std::string want, bool ok, bool fixed = false) {
-    checks.push_back({std::move(what), std::move(got), std::move(want), ok, fixed});
+  Events failed = invalid;
+  std::printf("\n%-40s %-16s %-28s %s\n", "check", "measured", "expected", "result");
+  auto check = [&](pmu::Event e, std::string what, std::string got, std::string want, bool ok) {
+    if (!ok) failed.set(e);
+    std::printf("%-40s %-16s %-28s %s\n", what.c_str(), invalid[e] ? "INVALID" : got.c_str(), want.c_str(),
+                ok && !invalid[e] ? "PASS" : "FAIL");
   };
   auto insn = [&](const Row& r, u64 want) {
-    add_check(r.name + " instructions", std::to_string(r.s.d[pmu::instructions]), std::to_string(want) + " +-3%",
-              within(r.s.d[pmu::instructions], want, 3), true);
+    check(pmu::instructions, r.name + " instructions", std::to_string(r.s.d[pmu::instructions]),
+          std::to_string(want) + " +-3%", within(r.s.d[pmu::instructions], want, 3));
   };
   insn(rows[0], 10 * add_iters);
   insn(rows[1], 4 * branch_n + ones);
@@ -224,42 +237,37 @@ int run(const pmu::Session* s) {
   for (std::size_t i = 0; i < footprints.size(); ++i) insn(rows[3 + i], 3 * chase_steps);
 
   const u64 mhz = rows[0].s.ns ? rows[0].s.d[pmu::cycles] * 1000 / rows[0].s.ns : 0;
-  add_check("add chain cycles / elapsed", milli(mhz, 1000) + " GHz", "0.500..6.000 GHz", mhz >= 500 && mhz <= 6000, true);
+  check(pmu::cycles, "add chain cycles / elapsed", milli(mhz, 1000) + " GHz", "0.500..6.000 GHz", mhz >= 500 && mhz <= 6000);
   auto rate = [](const Row& r, pmu::Event ev) { return r.s.d[ev] * 1000 / r.units; };
   const u64 rnd_mis = rate(rows[1], pmu::br_mis_pred), zer_mis = rate(rows[2], pmu::br_mis_pred);
-  add_check("random branch misses / branch", milli(rnd_mis, 1000), "0.400..0.600", rnd_mis >= 400 && rnd_mis <= 600);
-  add_check("all-zero branch misses / branch", milli(zer_mis, 1000), "< 0.010", zer_mis < 10);
+  check(pmu::br_mis_pred, "random branch misses / branch", milli(rnd_mis, 1000), "0.400..0.600", rnd_mis >= 400 && rnd_mis <= 600);
+  check(pmu::br_mis_pred, "all-zero branch misses / branch", milli(zer_mis, 1000), "< 0.010", zer_mis < 10);
 
   std::vector<u64> refill;
   for (std::size_t i = 0; i < footprints.size(); ++i) refill.push_back(rate(rows[3 + i], pmu::l1d_refill));
-  add_check("chase 16 KiB L1D refills / step", milli(refill.front(), 1000), "< 0.050", refill.front() < 50);
-  add_check("chase 64 MiB L1D refills / step", milli(refill.back(), 1000), ">= 0.800", refill.back() >= 800);
+  check(pmu::l1d_refill, "chase 16 KiB L1D refills / step", milli(refill.front(), 1000), "< 0.050", refill.front() < 50);
+  check(pmu::l1d_refill, "chase 64 MiB L1D refills / step", milli(refill.back(), 1000), ">= 0.800", refill.back() >= 800);
   bool monotone = true;
   for (std::size_t i = 1; i < refill.size(); ++i) monotone = monotone && refill[i] + 50 >= refill[i - 1];
-  add_check("L1D refills grow with footprint", monotone ? "yes" : "no", "non-decreasing (0.050 slack)", monotone);
+  check(pmu::l1d_refill, "L1D refills grow with footprint", monotone ? "yes" : "no", "non-decreasing (0.050 slack)", monotone);
   const u64 lmiss_lo = rate(rows[3], pmu::l1d_lmiss_rd), lmiss_hi = rate(rows.back(), pmu::l1d_lmiss_rd);
-  add_check("chase 16 KiB L1D load misses / step", milli(lmiss_lo, 1000), "< 0.050", lmiss_lo < 50);
-  add_check("chase 64 MiB L1D load misses / step", milli(lmiss_hi, 1000), ">= 0.800", lmiss_hi >= 800);
+  check(pmu::l1d_lmiss_rd, "chase 16 KiB L1D load misses / step", milli(lmiss_lo, 1000), "< 0.050", lmiss_lo < 50);
+  check(pmu::l1d_lmiss_rd, "chase 64 MiB L1D load misses / step", milli(lmiss_hi, 1000), ">= 0.800", lmiss_hi >= 800);
 
   if (auto r = s->armed(); !r) throw Failure{r.error()};
 
-  bool fixed_ok = true, configurable_ok = true;
-  std::printf("\n%-40s %-16s %-28s %s\n", "check", "measured", "expected", "result");
-  for (const auto& c : checks) {
-    std::printf("%-40s %-16s %-28s %s\n", c.what.c_str(), c.got.c_str(), c.want.c_str(), c.ok ? "PASS" : "FAIL");
-    (c.fixed ? fixed_ok : configurable_ok) &= c.ok;
+  if (failed.none()) {
+    std::printf("\nkperf gate: PASS\n");
+    return 0;
   }
-  if (!fixed_ok) {
+  print_raw("empty", empty, failed);
+  for (const auto& r : rows) print_raw(r.name, r.s, failed);
+  if (failed[pmu::cycles] || failed[pmu::instructions]) {
     std::printf("\nkperf gate: FAIL (fixed cycle/instruction counters)\n");
     return 1;
   }
-  if (!configurable_ok) {
-    std::printf("\nkperf gate: PARTIAL (cycles + instructions valid; configurable events unreliable, kern.cpc.secure=%d)\n",
-                cpc_secure());
-    return 3;
-  }
-  std::printf("\nkperf gate: PASS\n");
-  return 0;
+  std::printf("\nkperf gate: PARTIAL (fixed counters passed, configurable events failed)\n");
+  return 3;
 }
 
 }  // namespace
