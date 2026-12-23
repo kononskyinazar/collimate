@@ -322,7 +322,9 @@ void residency_verdicts() {
     f.residency = r;
     return row(findings(f), "A9").verdict;
   };
-  const Residency clean{.frames = 10, .complete = true};
+  Residency clean;
+  clean.frames = 10;
+  clean.complete = true;
   CHECK(a9(clean) == Verdict::pass);
   Residency zero_length = clean;  // a two-byte zero-length frame: nothing replayed
   zero_length.frames = 0;
