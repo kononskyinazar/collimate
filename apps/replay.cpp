@@ -17,7 +17,6 @@ using ull = unsigned long long;
 
 namespace {
 
-constexpr int kRingBits = 22;
 constexpr u64 kWalkEvery = 5'000'000;
 constexpr const char* kNames[] = {"v1", "v2", "v2b"};
 
@@ -83,8 +82,7 @@ void dump_history(wire::Bytes bytes, u64 last_frame) {
 
 int diff(wire::Bytes bytes) {
   const Caps& c = kDayCaps;
-  Lockstep books(c.locates, V1Book<AuditSink>(c, StdRefIndex(c.orders)), V2Book<AuditSink>(c, FlatRefIndex(c.orders)),
-                 V2bBook<AuditSink>(c, RingRefIndex(kRingBits, c.orders)));
+  Lockstep books(c.locates, V1Book<AuditSink>(c), V2Book<AuditSink>(c), V2bBook<AuditSink>(c));
   EventBook lockstep{[&](const Event& e) { return books.step(e); }};
   u64 frame = 0, walks = 0;
   auto every_frame = [&] { return ++frame % kWalkEvery != 0 || (++walks, books.walk()); };
@@ -97,11 +95,12 @@ int diff(wire::Bytes bytes) {
   if (!r) return failed(r.error());
 
   const auto& v0 = books.v0();
+  const bool rec = v0.reconciles();
   std::printf("frames\t%llu\nfull_walks\t%llu\nmismatches\t%d\nv0_violations\t%llu\nshares_reconcile\t%d\n"
               "execs_at_head\t%llu of %llu\nlive_orders\t%zu\ndigest\t%016llx\n",
-              ull(*r), ull(walks + 1), !ok, ull(v0.violations().total()), v0.reconciles(), ull(v0.exec_model().at_head),
+              ull(*r), ull(walks + 1), !ok, ull(v0.violations().total()), rec, ull(v0.exec_model().at_head),
               ull(v0.exec_model().execs), v0.live_orders(), ull(v0.sink().digest.value()));
-  return ok && v0.violations().total() == 0 && v0.reconciles() ? 0 : 1;
+  return ok && v0.violations().total() == 0 && rec ? 0 : 1;
 }
 
 }  // namespace
@@ -118,9 +117,9 @@ int main(int argc, char** argv) {
   const Caps& c = kDayCaps;
   if (name == "diff") return diff(bytes);
   if (name == "v0") return run(bytes, V0Book<DigestSink>(c.locates));
-  if (name == "v1") return run(bytes, V1Book<DigestSink>(c, StdRefIndex(c.orders)));
-  if (name == "v2") return run(bytes, V2Book<DigestSink>(c, FlatRefIndex(c.orders)));
-  if (name == "v2b") return run(bytes, V2bBook<DigestSink>(c, RingRefIndex(kRingBits, c.orders)));
+  if (name == "v1") return run(bytes, V1Book<DigestSink>(c));
+  if (name == "v2") return run(bytes, V2Book<DigestSink>(c));
+  if (name == "v2b") return run(bytes, V2bBook<DigestSink>(c));
   std::fprintf(stderr, "replay: unknown book %s\n", argv[1] + 7);
   return 2;
 }

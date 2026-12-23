@@ -35,6 +35,25 @@ struct StickyLadder : SortedLadder {
   void erase(Side, u32) {}
 };
 
+// Single-property mutants that verify each Lockstep comparison fires.
+using AuditedV2 = V2Book<AuditSink>;
+struct BadFill : AuditedV2 {
+  using AuditedV2::AuditedV2;
+  bool exec_px(u16 l, u64 r, u32 n, u64 m, u32 px, bool p) noexcept { return AuditedV2::exec_px(l, r, n, m, px, !p); }
+};
+struct BadTop : AuditedV2 { using AuditedV2::AuditedV2; Top top(u16, Side) const noexcept { return {}; } };
+struct BadLevel : AuditedV2 { using AuditedV2::AuditedV2; LevelView level(u16, Side, u32) const noexcept { return {}; } };
+struct BadLinks : AuditedV2 { using AuditedV2::AuditedV2; Links links(u64) const noexcept { return {}; } };
+struct BadStruct : AuditedV2 { using AuditedV2::AuditedV2; bool consistent() const { return false; } };
+
+template <class Book>
+void lockstep_catches() {
+  Lockstep run(kTraceLocates, Book(kCaps));
+  const bool ok = run.step({10, 0, 50, 500, 1, 'A', u8(Side::Bid)}) &&
+                  run.step({10, 1, 10, 500, 1, 'C', 1}) && run.walk();
+  CHECK(!ok && run.mismatch());
+}
+
 template <class Make>
 void finds_and_shrinks(const char* name, std::size_t at_most, Make&& make) {
   auto fails = [&](const std::vector<Event>& events) {
@@ -58,8 +77,8 @@ int main(int argc, char** argv) {
   const std::size_t updates = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 20'000;
   const u64 seeds = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 3;
   for (u64 seed = 1; seed <= seeds; ++seed) {
-    Lockstep run(kTraceLocates, V1Book<AuditSink>(kCaps, StdRefIndex(256)), V2Book<AuditSink>(kCaps, FlatRefIndex(256)),
-                 V2bBook<AuditSink>(kCaps, RingRefIndex(kRingBits, 256)));
+    Lockstep run(kTraceLocates, V1Book<AuditSink>(kCaps), V2Book<AuditSink>(kCaps),
+                 V2bBook<AuditSink>(kCaps, RingRefIndex(kCaps.orders, kRingBits)));
     for (const Event& e : make_trace(seed, updates)) {
       const bool same = run.step(e) && run.walk();
       if (const auto& m = run.mismatch()) std::fprintf(stderr, "seed %llu, book %zu: %s\n", (unsigned long long)seed, m->book, m->what);
@@ -70,6 +89,11 @@ int main(int argc, char** argv) {
 
   finds_and_shrinks("leaky ring", 3, [] { return FastBook<LeakyRing, SortedLadder, AuditSink>(kCaps, {}); });
   finds_and_shrinks("sticky ladder", 2, [] {
-    return FastBook<FlatRefIndex, StickyLadder, AuditSink>({256, 60'000, kTraceLocates, 60'000}, FlatRefIndex(256));
+    return FastBook<FlatRefIndex, StickyLadder, AuditSink>({256, 60'000, kTraceLocates, 60'000});
   });
+  lockstep_catches<BadFill>();
+  lockstep_catches<BadTop>();
+  lockstep_catches<BadLevel>();
+  lockstep_catches<BadLinks>();
+  lockstep_catches<BadStruct>();
 }

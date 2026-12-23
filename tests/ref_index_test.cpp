@@ -54,14 +54,14 @@ void stress(Index index, u64 seed, u64 low_mask) {
 int main() {
   for (const u64 low_mask : {u64{0xFFFFFFFF}, u64{0xFF}, u64{0}}) {
     stress(FlatRefIndex(kLive), 1, low_mask);
-    stress(RingRefIndex(6, kLive), 2, low_mask);
-    stress(RingRefIndex(12, kLive), 3, low_mask);
+    stress(RingRefIndex(kLive, 6), 2, low_mask);
+    stress(RingRefIndex(kLive, 12), 3, low_mask);
   }
 
   std::vector<Order> pool(3);
   pool[1].ref = 5;
   FlatRefIndex flat(2);
-  RingRefIndex ring(6, 2);
+  RingRefIndex ring(2, 6);
   CHECK(flat.insert(5, 1, pool.data()) && !flat.insert(5, 2, pool.data()));
   CHECK(ring.insert(5, 1, pool.data()) && !ring.insert(5, 2, pool.data()));
 }

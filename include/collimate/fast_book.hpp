@@ -17,9 +17,8 @@
 
 namespace collimate {
 
-// Capacity exhaustion is not malformed input: it aborts in every build (SPEC §5.3).
-inline void require_capacity(bool ok, const char* what) noexcept {
-  if (ok) [[likely]] return;
+// Capacity exhaustion aborts in every build (SPEC §5.3).
+[[noreturn, gnu::cold, gnu::noinline]] inline void out_of_capacity(const char* what) noexcept {
   std::fprintf(stderr, "collimate: %s capacity exhausted\n", what);
   std::abort();
 }
@@ -55,17 +54,11 @@ class Pool {
   const T* data() const noexcept { return v_.data(); }
 
   u32 alloc(const char* what) noexcept {
-    if (const u32 i = free_) {
-      free_ = v_[i].*Link;
-      return i;
-    }
-    require_capacity(bump_ < v_.size(), what);
+    if (free_) [[likely]] return std::exchange(free_, v_[free_].*Link);
+    if (bump_ == v_.size()) [[unlikely]] out_of_capacity(what);
     return bump_++;
   }
-  void free(u32 i) noexcept {
-    v_[i].*Link = free_;
-    free_ = i;
-  }
+  void free(u32 i) noexcept { v_[i].*Link = std::exchange(free_, i); }
   // Audit only. A cycle in the free list makes the result wrong, not endless.
   std::size_t used() const noexcept {
     std::size_t n = 0;
@@ -125,7 +118,7 @@ class FlatRefIndex {
   bool insert(u64 ref, u32 idx, const Order* pool) noexcept {
     const std::size_t i = probe(ref, pool);
     if (t_[i].idx) [[unlikely]] return false;
-    require_capacity(2 * ++live_ <= t_.size(), "ref index");
+    if (++live_ > (mask_ >> 1) + 1) [[unlikely]] out_of_capacity("ref index");
     t_[i] = {u32(ref), idx};
     return true;
   }
@@ -133,7 +126,7 @@ class FlatRefIndex {
   u32 take(u64 ref, const Order* pool) noexcept {
     std::size_t hole = probe(ref, pool);
     const u32 idx = t_[hole].idx;
-    if (!idx) return 0;
+    if (!idx) [[unlikely]] return 0;
     --live_;
     for (std::size_t j = (hole + 1) & mask_; t_[j].idx; j = (j + 1) & mask_) {
       // An entry may fill the hole only if its home slot is not after the hole.
@@ -171,7 +164,8 @@ class FlatRefIndex {
 // occupied slot moves the older live order to the spill table.
 class RingRefIndex {
  public:
-  RingRefIndex(int bits, u32 max_live) : ring_(std::size_t(1) << bits), mask_(ring_.size() - 1), spill_(max_live) {}
+  explicit RingRefIndex(u32 max_live, int bits = 22)
+      : ring_(std::size_t(1) << bits), mask_(ring_.size() - 1), spill_(max_live) {}
 
   u32 find(u64 ref, const Order* pool) const noexcept {
     const u32 i = ring_[ref & mask_];
@@ -180,7 +174,10 @@ class RingRefIndex {
   // Misses a duplicate that sits in the spill; v0 catches it (SPEC §5.3).
   bool insert(u64 ref, u32 idx, const Order* pool) noexcept {
     u32& slot = ring_[ref & mask_];
-    if (slot && (pool[slot].ref == ref || !spill_.insert(pool[slot].ref, slot, pool))) [[unlikely]] return false;
+    if (slot) [[unlikely]] {
+      const u64 old = pool[slot].ref;
+      if (old == ref || !spill_.insert(old, slot, pool)) [[unlikely]] return false;
+    }
     slot = idx;
     return true;
   }
@@ -217,44 +214,42 @@ class SortedLadder {
   }
   template <class Make>
   u32 find_or_create(Side s, u32 px, Make&& make) {
-    auto& v = side(s);
+    auto& v = v_[u8(s)];
     const u32 key = key_of(s, px);
     const std::size_t i = scan(v, key);
-    if (i && v[i - 1].key == key) return v[i - 1].lvl;
-    require_capacity(v.size() < v.capacity(), "price ladder");
+    if (i && v[i - 1].key == key) [[likely]] return v[i - 1].lvl;
+    if (v.size() == v.capacity()) [[unlikely]] out_of_capacity("price ladder");
     const u32 lvl = make();
     v.insert(v.begin() + std::ptrdiff_t(i), {key, lvl});
     return lvl;
   }
   void erase(Side s, u32 px) {
-    auto& v = side(s);
+    auto& v = v_[u8(s)];
     v.erase(v.begin() + std::ptrdiff_t(scan(v, key_of(s, px)) - 1));
   }
   u32 find(Side s, u32 px) const noexcept {
-    const auto& v = side(s);
-    const std::size_t i = scan(v, key_of(s, px));
-    return i && v[i - 1].key == key_of(s, px) ? v[i - 1].lvl : 0;
+    const auto& v = v_[u8(s)];
+    const u32 key = key_of(s, px);
+    const std::size_t i = scan(v, key);
+    return i && v[i - 1].key == key ? v[i - 1].lvl : 0;
   }
-  u32 best(Side s) const noexcept { return side(s).empty() ? 0 : side(s).back().lvl; }
+  u32 best(Side s) const noexcept { return v_[u8(s)].empty() ? 0 : v_[u8(s)].back().lvl; }
   template <class F>
   void for_each(Side s, F&& f) const {
-    for (std::size_t i = side(s).size(); i--;) f(side(s)[i].lvl);
+    for (std::size_t i = v_[u8(s)].size(); i--;) f(v_[u8(s)][i].lvl);
   }
 
  private:
   struct Entry {
     u32 key, lvl;
   };
-  using Entries = std::vector<Entry>;
-  Entries& side(Side s) noexcept { return v_[std::size_t(s)]; }
-  const Entries& side(Side s) const noexcept { return v_[std::size_t(s)]; }
   // One past the last entry whose key is >= key.
-  static std::size_t scan(const Entries& v, u32 key) noexcept {
+  static std::size_t scan(const std::vector<Entry>& v, u32 key) noexcept {
     std::size_t i = v.size();
     while (i && v[i - 1].key < key) --i;
     return i;
   }
-  std::array<Entries, 2> v_;
+  std::array<std::vector<Entry>, 2> v_;
 };
 
 struct Caps {
@@ -265,9 +260,8 @@ struct Caps {
 // locate 8,906 and 4,227 levels on one side. Each capacity adds at least 10%.
 inline constexpr Caps kDayCaps{2'400'000, 1'000'000, 10'000, 6'000};
 
-// The pooled book. Every rung shares these handlers and swaps one component.
-// A handler returns false on malformed input. The book is then poisoned
-// (memory-safe, contents unspecified) and the caller must stop (SPEC §5.3).
+// Pooled book shared by all rungs. A handler returns false on malformed input;
+// the book is then poisoned (memory-safe, state unspecified) and the caller must stop (SPEC §5.3).
 template <RefIndex Refs, PriceLadder Ladder, Sink S = NullSink>
 class FastBook {
  public:
@@ -275,42 +269,32 @@ class FastBook {
       : orders_(c.orders), levels_(c.levels), refs_(std::move(refs)), ladders_(c.locates), sink_(std::move(sink)) {
     for (Ladder& l : ladders_) l.reserve(c.levels_per_side);
   }
+  explicit FastBook(const Caps& c, S sink = {}) requires std::constructible_from<Refs, u32>
+      : FastBook(c, Refs(c.orders), std::move(sink)) {}
 
   [[nodiscard]] bool add(u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
     if ((loc >= ladders_.size()) | (qty == 0)) [[unlikely]] return false;
-    return place(orders_.alloc("order"), loc, ref, s, qty, px);
+    return place(orders_.alloc("order"), loc, ref, s, qty, find_or_create_level(loc, s, px));
   }
 
   [[nodiscard]] bool exec(u16 loc, u64 ref, u32 n, u64 match) noexcept {
-    const u32 i = refs_.find(ref, orders_.data());
-    if (!owns(i, loc, n)) [[unlikely]] return false;
-    sink_.on_fill({ref, match, n, levels_[orders_[i].lvl].price, loc, orders_[i].side, true});
-    reduce(i, n);
-    return true;
+    return reduce(loc, ref, n, [&](const Order& o) { sink_.on_fill({ref, match, n, levels_[o.lvl].price, loc, o.side, true}); });
   }
-
   [[nodiscard]] bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) noexcept {
-    const u32 i = refs_.find(ref, orders_.data());
-    if (!owns(i, loc, n)) [[unlikely]] return false;
-    sink_.on_fill({ref, match, n, px, loc, orders_[i].side, printable});
-    reduce(i, n);
-    return true;
+    return reduce(loc, ref, n, [&](const Order& o) { sink_.on_fill({ref, match, n, px, loc, o.side, printable}); });
   }
-
   [[nodiscard]] bool cancel(u16 loc, u64 ref, u32 n) noexcept {
-    const u32 i = refs_.find(ref, orders_.data());
-    if (!owns(i, loc, n)) [[unlikely]] return false;
-    reduce(i, n);
-    return true;
+    return reduce(loc, ref, n, [](const Order&) {});
   }
 
   [[nodiscard]] bool del(u16 loc, u64 ref) noexcept {
     const u32 i = refs_.take(ref, orders_.data());
     if (!owns(i, loc, 1)) [[unlikely]] return false;
     const u32 lvl = orders_[i].lvl;
+    const Side s = orders_[i].side;
     unlink(i);
     orders_.free(i);
-    drop_if_empty(loc, orders_[i].side, lvl);
+    drop_if_empty(loc, s, lvl);
     return true;
   }
 
@@ -322,7 +306,8 @@ class FastBook {
     const u32 old_lvl = orders_[i].lvl;
     const Side s = orders_[i].side;
     unlink(i);
-    if (!place(i, loc, new_ref, s, qty, px)) [[unlikely]] return false;
+    if (levels_[old_lvl].price == px) return place(i, loc, new_ref, s, qty, old_lvl);
+    if (!place(i, loc, new_ref, s, qty, find_or_create_level(loc, s, px))) [[unlikely]] return false;
     drop_if_empty(loc, s, old_lvl);
     return true;
   }
@@ -346,34 +331,41 @@ class FastBook {
 
   template <class F>
   void walk(F&& f) const {
-    for_each_level([&](u16 loc, Side s, u32 lvl) {
-      const Level& L = levels_[lvl];
-      for (u32 i = L.head; i; i = orders_[i].next) f(OrderRow{loc, s, L.price, orders_[i].ref, orders_[i].qty});
-    });
+    for (std::size_t loc = 0; loc < ladders_.size(); ++loc)
+      for (const Side s : {Side::Bid, Side::Ask})
+        ladders_[loc].for_each(s, [&](u32 lvl) {
+          const Level& L = levels_[lvl];
+          for (u32 i = L.head; i; i = orders_[i].next)
+            f(OrderRow{static_cast<u16>(loc), s, L.price, orders_[i].ref, orders_[i].qty});
+        });
   }
 
-  // The structural walk of SPEC §6.3.
+  // Structural walk (SPEC §6.3).
   bool consistent() const {
     bool ok = true;
     std::size_t n_orders = 0, n_levels = 0;
-    u32 prev_lvl = 0;
-    for_each_level([&](u16 loc, Side s, u32 lvl) {
-      const Level& L = levels_[lvl];
-      ok = ok && lvl && L.head && ladders_[loc].find(s, L.price) == lvl;
-      if (ladders_[loc].best(s) != lvl) ok = ok && key_of(s, levels_[prev_lvl].price) < key_of(s, L.price);
-      prev_lvl = lvl;
-      ++n_levels;
-      u64 qty = 0;
-      u32 prev = 0;
-      for (u32 i = L.head; ok && i; prev = i, i = orders_[i].next) {
-        const Order& o = orders_[i];
-        ok = o.prev == prev && o.lvl == lvl && o.loc == loc && o.side == s && o.qty &&
-             (!prev || orders_[prev].ref < o.ref) && refs_.find(o.ref, orders_.data()) == i;
-        qty += o.qty;
-        ++n_orders;
+    for (std::size_t loc = 0; loc < ladders_.size(); ++loc)
+      for (const Side s : {Side::Bid, Side::Ask}) {
+        u32 prev_lvl = 0;
+        ladders_[loc].for_each(s, [&](u32 lvl) {
+          const Level& L = levels_[lvl];
+          ok = ok && lvl && L.head && ladders_[loc].find(s, L.price) == lvl &&
+               (prev_lvl ? key_of(s, levels_[prev_lvl].price) < key_of(s, L.price) : ladders_[loc].best(s) == lvl);
+          prev_lvl = lvl;
+          ++n_levels;
+          u64 qty = 0;
+          u32 prev = 0;
+          for (u32 i = L.head; ok && i; prev = i, i = orders_[i].next) {
+            const Order& o = orders_[i];
+            ok = o.prev == prev && o.lvl == lvl && o.loc == loc && o.side == s && o.qty &&
+                 (!prev || orders_[prev].ref < o.ref) && refs_.find(o.ref, orders_.data()) == i;
+            qty += o.qty;
+            ++n_orders;
+          }
+          ok = ok && L.tail == prev && L.qty == qty;
+        });
+        if (!prev_lvl) ok = ok && ladders_[loc].best(s) == 0;
       }
-      ok = ok && L.tail == prev && L.qty == qty;
-    });
     return ok && refs_.count() == n_orders && orders_.used() == n_orders && levels_.used() == n_levels;
   }
 
@@ -387,14 +379,16 @@ class FastBook {
     return (o.loc == loc) & (n - 1u < o.qty);
   }
 
-  // Puts slot i at its ascending-ref place in the level (SPEC §5.2), which is
-  // nearly always the tail.
-  bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
-    const u32 lvl = ladders_[loc].find_or_create(s, px, [&] {
+  u32 find_or_create_level(u16 loc, Side s, u32 px) noexcept {
+    return ladders_[loc].find_or_create(s, px, [&] {
       const u32 l = levels_.alloc("level");
       levels_[l] = {0, 0, px, 0};
       return l;
     });
+  }
+
+  // Inserts slot i at its ascending-ref position in lvl (SPEC §5.2), usually the tail.
+  bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 lvl) noexcept {
     Level& L = levels_[lvl];
     if (L.qty + qty < qty) [[unlikely]] return false;
     u32 prev = L.tail;
@@ -409,7 +403,6 @@ class FastBook {
     return true;
   }
 
-  // Takes order i, whole, out of its queue.
   void unlink(u32 i) noexcept {
     const Order& o = orders_[i];
     Level& L = levels_[o.lvl];
@@ -425,23 +418,17 @@ class FastBook {
     levels_.free(lvl);
   }
 
-  void reduce(u32 i, u32 n) noexcept {
+  bool reduce(u16 loc, u64 ref, u32 n, auto&& before) noexcept {
+    const u32 i = refs_.find(ref, orders_.data());
+    if (!owns(i, loc, n)) [[unlikely]] return false;
     Order& o = orders_[i];
-    if (n == o.qty) {
-      (void)del(o.loc, o.ref);
-      return;
-    }
+    before(o);
+    if (n == o.qty) return del(o.loc, o.ref);
     Level& L = levels_[o.lvl];
     sink_.on_delta({o.ref, L.price, o.qty, o.qty - n, o.loc, o.side});
     o.qty -= n;
     L.qty -= n;
-  }
-
-  template <class F>
-  void for_each_level(F&& f) const {
-    for (std::size_t loc = 0; loc < ladders_.size(); ++loc)
-      for (const Side s : {Side::Bid, Side::Ask})
-        ladders_[loc].for_each(s, [&](u32 lvl) { f(static_cast<u16>(loc), s, lvl); });
+    return true;
   }
 
   Pool<Order, &Order::next> orders_;

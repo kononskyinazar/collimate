@@ -69,12 +69,12 @@ std::size_t replay_allocations(Book book, const std::vector<Event>& trace) {
 }  // namespace
 
 int main() {
-  rejects_malformed([] { return V1Book<>(kCaps, StdRefIndex(256)); });
-  rejects_malformed([] { return V2Book<>(kCaps, FlatRefIndex(256)); });
-  rejects_malformed([] { return V2bBook<>(kCaps, RingRefIndex(6, 256)); });
+  rejects_malformed([] { return V1Book<>(kCaps); });
+  rejects_malformed([] { return V2Book<>(kCaps); });
+  rejects_malformed([] { return V2bBook<>(kCaps, RingRefIndex(kCaps.orders, 6)); });
 
   const auto trace = make_trace(11, 50'000);
-  CHECK(replay_allocations(V1Book<>(kCaps, StdRefIndex(256)), trace) > 0);  // the counter works
-  CHECK_EQ(replay_allocations(V2Book<>(kCaps, FlatRefIndex(256)), trace), 0u);
-  CHECK_EQ(replay_allocations(V2bBook<>(kCaps, RingRefIndex(6, 256)), trace), 0u);
+  CHECK(replay_allocations(V1Book<>(kCaps), trace) > 0);  // the counter works
+  CHECK_EQ(replay_allocations(V2Book<>(kCaps), trace), 0u);
+  CHECK_EQ(replay_allocations(V2bBook<>(kCaps, RingRefIndex(kCaps.orders, 6)), trace), 0u);
 }
