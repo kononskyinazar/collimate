@@ -1,7 +1,6 @@
-# Raw NASDAQ feed files: never commit (SPEC §4)
-data/*.gz
-data/*.NASDAQ_ITCH50
-data/*.itch
+# Raw NASDAQ feed files are never committed (SPEC §4); only manifests are.
+data/*
+!data/MANIFEST.tsv
 build*/
 .cache/
 *.profraw
