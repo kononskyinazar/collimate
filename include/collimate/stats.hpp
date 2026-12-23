@@ -30,6 +30,7 @@ inline constexpr std::array<u32, 7> kWindows = {64, 128, 256, 512, 1024, 2048, 4
 inline constexpr unsigned kRingMin = 16, kRingMax = 26, kRingDefault = 22;
 inline constexpr u32 kDollar = 10000;  // Price(4)
 inline constexpr u32 kCent = 100;
+using i64 = std::int64_t;
 
 // SPEC §5.2: smaller key = better price on both sides.
 inline constexpr u32 key_of(Side s, u32 px) noexcept { return px ^ (u32(s) - 1u); }
@@ -110,13 +111,35 @@ struct SideLevels {
     auto& v = px % kCent == 0 ? whole : sub;
     v.erase(std::ranges::lower_bound(v, key));
   }
-  // Levels a window of W ticks starting at best cannot hold: whole-cent
-  // levels with ticks_from_best >= W, plus every non-whole-cent level.
+  // Levels a window of W ticks starting at the best whole-cent level cannot
+  // hold: whole-cent levels W or more ticks behind it, plus every
+  // non-whole-cent level. A lower bound on overflow_at() for any anchor that
+  // keeps that level in the window.
   u64 overflow(u32 w) const noexcept {
-    if (empty()) return 0;
-    const u64 first_out = u64(best()) + u64(w) * kCent - (kCent - 1);
-    const auto it = std::ranges::lower_bound(whole, first_out, {}, [](u32 k) { return u64(k); });
-    return u64(whole.end() - it) + sub.size();
+    if (whole.empty()) return sub.size();
+    return overflow_at(whole.front(), w);
+  }
+
+  // SPEC 5.4 anchor policy for one W: when the best whole-cent level is
+  // outside [anchor, anchor + W ticks), move the anchor so it sits at W/8.
+  // Non-whole-cent levels never enter the window, so they do not move it.
+  // Returns whether an existing anchor moved (a first anchoring is not a
+  // recenter).
+  static constexpr i64 kUnanchored = std::numeric_limits<i64>::min();
+  bool recenter(i64& anchor, u32 w) const noexcept {
+    if (whole.empty()) return false;
+    const i64 best_key = whole.front();
+    if (anchor != kUnanchored && best_key >= anchor && best_key < anchor + i64(w) * kCent) return false;
+    const bool moved = anchor != kUnanchored;
+    anchor = best_key - i64(w / 8) * kCent;
+    return moved;
+  }
+  // Levels outside the window [anchor, anchor + W ticks) in key space.
+  u64 overflow_at(i64 anchor, u32 w) const noexcept {
+    const auto key = [](u32 k) { return i64(k); };
+    const auto lo = std::ranges::lower_bound(whole, anchor, {}, key);
+    const auto hi = std::ranges::lower_bound(whole, anchor + i64(w) * kCent, {}, key);
+    return u64(whole.size()) - u64(hi - lo) + sub.size();
   }
 };
 
@@ -278,8 +301,10 @@ struct Facts {
   // A7
   u64 peak_live_orders = 0, peak_live_levels = 0, peak_side_levels = 0;
   u16 peak_side_levels_loc = 0, max_locate = 0;
-  std::array<u64, kWindows.size()> peak_overflow{};
+  std::array<u64, kWindows.size()> peak_overflow{};  // window at the best whole-cent level: lower bound
   std::array<u16, kWindows.size()> peak_overflow_loc{};
+  std::array<u64, kWindows.size()> policy_peak_overflow{}, policy_recenters{};  // SPEC 5.4 anchor policy
+  std::array<u16, kWindows.size()> policy_peak_overflow_loc{};
 
   // A8: whole-cent A/F/U prices against the side's best before the message
   Histogram distance, distance_continuous;
@@ -300,7 +325,9 @@ struct Facts {
 
 class Analyzer {
  public:
-  Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), last_ref_(kLocates) {
+  Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), anchors_(kLocates), last_ref_(kLocates) {
+    for (auto& sides : anchors_)
+      for (Anchors& a : sides) a.fill(SideLevels::kUnanchored);
     f_.names.resize(kLocates);
     level_qty_.reserve(1u << 20);
     for (unsigned k = kRingMin; k <= kRingMax; ++k) rings_.emplace_back(k);
@@ -528,11 +555,18 @@ class Analyzer {
         f_.peak_side_levels = L.size();
         f_.peak_side_levels_loc = loc;
       }
-      for (std::size_t w = 0; w < kWindows.size(); ++w)
+      Anchors& anchor = anchors_[loc][static_cast<std::size_t>(s)];
+      for (std::size_t w = 0; w < kWindows.size(); ++w) {
         if (const u64 o = L.overflow(kWindows[w]); o > f_.peak_overflow[w]) {
           f_.peak_overflow[w] = o;
           f_.peak_overflow_loc[w] = loc;
         }
+        f_.policy_recenters[w] += L.recenter(anchor[w], kWindows[w]);
+        if (const u64 o = L.overflow_at(anchor[w], kWindows[w]); o > f_.policy_peak_overflow[w]) {
+          f_.policy_peak_overflow[w] = o;
+          f_.policy_peak_overflow_loc[w] = loc;
+        }
+      }
     }
     n_touched_ = 0;
   }
@@ -541,6 +575,8 @@ class Analyzer {
   V0Book<Tap> book_;
   TradingGate gate_;
   std::vector<std::array<SideLevels, 2>> sides_;
+  using Anchors = std::array<i64, kWindows.size()>;
+  std::vector<std::array<Anchors, 2>> anchors_;
   std::unordered_map<u64, u64, Mix> level_qty_;
   std::unordered_set<u64, Mix> reordered_levels_;
   std::vector<u64> seen_;
@@ -734,13 +770,21 @@ inline std::vector<Finding> findings(const Facts& f) {
                  {"a7.live_orders_eof", f.live_orders_eof},
                  {"a7.live_levels_eof", f.live_levels_eof}};
     for (std::size_t w = 0; w < kWindows.size(); ++w)
-      r.numbers.push_back({std::format("a7.peak_overflow_W{}", kWindows[w]), f.peak_overflow[w]});
+      r.numbers.insert(r.numbers.end(),
+                       {{std::format("a7.policy.peak_overflow_W{}", kWindows[w]), f.policy_peak_overflow[w]},
+                        {std::format("a7.policy.recenters_W{}", kWindows[w]), f.policy_recenters[w]},
+                        {std::format("a7.lower_bound.peak_overflow_W{}", kWindows[w]), f.peak_overflow[w]}});
     r.notes.push_back(std::format("peak levels on one side: {}", stock_of(f, f.peak_side_levels_loc)));
     for (std::size_t w = 0; w < kWindows.size(); ++w)
-      r.notes.push_back(std::format("W={} overflow peak at {}", kWindows[w], stock_of(f, f.peak_overflow_loc[w])));
-    r.notes.push_back("overflow(W) = whole-cent levels with ceil((key - best_key)/100) >= W, plus all non-whole-cent "
-                      "levels, on one (locate, side); peak over the day and all sides, re-measured whenever a level "
-                      "appears or vanishes");
+      r.notes.push_back(std::format("W={} overflow peak at {} (policy), {} (lower bound)", kWindows[w],
+                                    stock_of(f, f.policy_peak_overflow_loc[w]), stock_of(f, f.peak_overflow_loc[w])));
+    r.notes.push_back("policy = SPEC 5.4 replayed per (locate, side, W): the window is W whole-cent ticks from an "
+                      "anchor; when the best whole-cent level leaves it, the anchor moves so that level sits at tick "
+                      "W/8, and otherwise the anchor stays. overflow = whole-cent levels outside the window plus all "
+                      "non-whole-cent levels. recenters count anchor moves, not a side's first anchoring");
+    r.notes.push_back("lower_bound = the same count with the window starting at the best whole-cent level on every "
+                      "update; no anchor that keeps that level in the window overflows less");
+    r.notes.push_back("peaks are over the day and all sides, re-measured whenever a level appears or vanishes");
   }
   {
     const Histogram& h = f.distance;
