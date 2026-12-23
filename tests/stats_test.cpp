@@ -267,37 +267,70 @@ void anchor_policy_at_w64() {
   auto drop = [&](u32 px) { ask.erase(px, key_of(Side::Ask, px)); };
 
   put(10000);
-  CHECK(!ask.recenter(anchor, W));  // first anchoring
+  CHECK(!ask.recenter(anchor, W, Side::Ask));  // first anchoring
   CHECK_EQ(anchor, i64(10000 - 8 * 100));
   put(15500);  // 55 ticks behind: tick 63, inside
   put(15600);  // 56 ticks behind: tick 64, outside
-  CHECK(!ask.recenter(anchor, W));
+  CHECK(!ask.recenter(anchor, W, Side::Ask));
   CHECK_EQ(ask.overflow_at(anchor, W), u64(1));
   CHECK_EQ(ask.overflow(W), u64(0));  // the lower bound misses it
 
   put(9100);  // best moves 9 ticks below the anchor's 8
-  CHECK(ask.recenter(anchor, W));
+  CHECK(ask.recenter(anchor, W, Side::Ask));
   CHECK_EQ(anchor, i64(9100 - 8 * 100));
   CHECK_EQ(ask.overflow_at(anchor, W), u64(2));  // 15500 and 15600: window ends at 14600
   drop(9100);  // best back at 10000, tick 17: inside, so the anchor stays
-  CHECK(!ask.recenter(anchor, W));
+  CHECK(!ask.recenter(anchor, W, Side::Ask));
   CHECK_EQ(anchor, i64(9100 - 8 * 100));
   CHECK_EQ(ask.overflow_at(anchor, W), u64(2));
   CHECK_EQ(ask.overflow(W), u64(0));
 
-  put(10001);  // non-whole-cent: always overflow, never moves the anchor
-  CHECK(!ask.recenter(anchor, W));
+  put(10001);  // non-whole-cent behind best: overflow, and the anchor stays
+  CHECK(!ask.recenter(anchor, W, Side::Ask));
   CHECK_EQ(ask.overflow_at(anchor, W), u64(3));
 
   SideLevels bid;  // bid keys run the other way: a higher price is a smaller key
   i64 bid_anchor = SideLevels::kUnanchored;
   bid.insert(10000, key_of(Side::Bid, 10000));
-  CHECK(!bid.recenter(bid_anchor, W));
+  CHECK(!bid.recenter(bid_anchor, W, Side::Bid));
   bid.insert(10800, key_of(Side::Bid, 10800));  // 8 ticks better: tick 0, inside
-  CHECK(!bid.recenter(bid_anchor, W));
+  CHECK(!bid.recenter(bid_anchor, W, Side::Bid));
   bid.insert(10900, key_of(Side::Bid, 10900));  // 9 ticks better: outside
-  CHECK(bid.recenter(bid_anchor, W));
+  CHECK(bid.recenter(bid_anchor, W, Side::Bid));
   CHECK_EQ(bid.overflow_at(bid_anchor, W), u64(0));
+}
+
+// SPEC 5.4 recenters when the side's best leaves the window, and a
+// non-whole-cent best is the side's best too: the anchor moves so its tick
+// (the nearest whole-cent price at or better than it) sits at W/8.
+void sub_cent_best_recenters() {
+  constexpr u16 L = 1;
+  Feed feed;
+  feed.add(L, 1, Side::Ask, 100, 10000)  // anchor 9200: window [9200, 15600)
+      .add(L, 2, Side::Ask, 100, 15500)  // tick 63, inside
+      .add(L, 3, Side::Ask, 100, 9101);  // best below the anchor: tick 9100, anchor 8300
+  const Facts f = feed.run();
+  CHECK_EQ(f.policy_recenters[0], u64(1));
+  CHECK_EQ(f.policy_peak_overflow[0], u64(2));  // 9101 and 15500: window ends at 14700
+  CHECK_EQ(f.peak_overflow[0], u64(1));         // from 10000, only 9101 is out
+
+  constexpr u32 W = 64;
+  SideLevels bid;
+  i64 anchor = SideLevels::kUnanchored;
+  bid.insert(10000, key_of(Side::Bid, 10000));
+  CHECK(!bid.recenter(anchor, W, Side::Bid));
+  bid.insert(10750, key_of(Side::Bid, 10750));  // tick 10800: 8 ticks better, inside
+  CHECK(!bid.recenter(anchor, W, Side::Bid));
+  bid.insert(10801, key_of(Side::Bid, 10801));  // tick 10900: outside
+  CHECK(bid.recenter(anchor, W, Side::Bid));
+  CHECK_EQ(anchor, i64(key_of(Side::Bid, 10900)) - 8 * 100);
+  CHECK_EQ(bid.overflow_at(anchor, W), u64(2));  // both non-whole-cent levels
+
+  SideLevels ask;  // a side with only non-whole-cent levels anchors on its best's tick
+  i64 ask_anchor = SideLevels::kUnanchored;
+  ask.insert(5055, key_of(Side::Ask, 5055));
+  CHECK(!ask.recenter(ask_anchor, W, Side::Ask));
+  CHECK_EQ(ask_anchor, i64(5000 - 8 * 100));
 }
 
 // A feed whose only book message is rejected observes no assumption.
@@ -353,5 +386,6 @@ int main() {
   histogram_bounds();
   residency_verdicts();
   anchor_policy_at_w64();
+  sub_cent_best_recenters();
   rejected_only();
 }

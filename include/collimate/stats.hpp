@@ -120,18 +120,21 @@ struct SideLevels {
     return overflow_at(whole.front(), w);
   }
 
-  // SPEC 5.4 anchor policy for one W: when the best whole-cent level is
-  // outside [anchor, anchor + W ticks), move the anchor so it sits at W/8.
-  // Non-whole-cent levels never enter the window, so they do not move it.
-  // Returns whether an existing anchor moved (a first anchoring is not a
-  // recenter).
+  // SPEC 5.4 anchor policy for one W: when the side's best is outside
+  // [anchor, anchor + W ticks), move the anchor so the best's tick sits at
+  // W/8. A non-whole-cent best stays in overflow, but it is the side's best:
+  // its tick is the nearest whole-cent price at or better than it, so it lies
+  // inside the new window. Returns whether an existing anchor moved (a first
+  // anchoring is not a recenter).
   static constexpr i64 kUnanchored = std::numeric_limits<i64>::min();
-  bool recenter(i64& anchor, u32 w) const noexcept {
-    if (whole.empty()) return false;
-    const i64 best_key = whole.front();
-    if (anchor != kUnanchored && best_key >= anchor && best_key < anchor + i64(w) * kCent) return false;
+  bool recenter(i64& anchor, u32 w, Side s) const noexcept {
+    if (empty()) return false;
+    const u32 best_key = best();
+    if (anchor != kUnanchored && i64(best_key) >= anchor && i64(best_key) < anchor + i64(w) * kCent) return false;
+    const u32 px = key_of(s, best_key);  // key_of is its own inverse
+    const u32 tick = s == Side::Ask ? px / kCent * kCent : (px + kCent - 1) / kCent * kCent;
     const bool moved = anchor != kUnanchored;
-    anchor = best_key - i64(w / 8) * kCent;
+    anchor = i64(key_of(s, tick)) - i64(w / 8) * kCent;
     return moved;
   }
   // Levels outside the window [anchor, anchor + W ticks) in key space.
@@ -567,7 +570,7 @@ class Analyzer {
           f_.peak_overflow[w] = o;
           f_.peak_overflow_loc[w] = loc;
         }
-        f_.policy_recenters[w] += L.recenter(anchor[w], kWindows[w]);
+        f_.policy_recenters[w] += L.recenter(anchor[w], kWindows[w], s);
         if (const u64 o = L.overflow_at(anchor[w], kWindows[w]); o > f_.policy_peak_overflow[w]) {
           f_.policy_peak_overflow[w] = o;
           f_.policy_peak_overflow_loc[w] = loc;
@@ -807,9 +810,11 @@ inline std::vector<Finding> findings(const Facts& f) {
       r.notes.push_back(std::format("W={} overflow peak at {} (policy), {} (lower bound)", kWindows[w],
                                     stock_of(f, f.policy_peak_overflow_loc[w]), stock_of(f, f.peak_overflow_loc[w])));
     r.notes.push_back("policy = SPEC 5.4 replayed per (locate, side, W): the window is W whole-cent ticks from an "
-                      "anchor; when the best whole-cent level leaves it, the anchor moves so that level sits at tick "
-                      "W/8, and otherwise the anchor stays. overflow = whole-cent levels outside the window plus all "
-                      "non-whole-cent levels. recenters count anchor moves, not a side's first anchoring");
+                      "anchor; when the side's best leaves it, the anchor moves so the best's tick sits at tick W/8, "
+                      "and otherwise the anchor stays. A non-whole-cent best moves the anchor too, from the nearest "
+                      "whole-cent price at or better than it (ask rounds down, bid rounds up), and its level stays in "
+                      "overflow. overflow = whole-cent levels outside the window plus all non-whole-cent levels. "
+                      "recenters count anchor moves, not a side's first anchoring");
     r.notes.push_back("lower_bound = the same count with the window starting at the best whole-cent level on every "
                       "update; no anchor that keeps that level in the window overflows less");
     r.notes.push_back("peaks are over the day and all sides, re-measured whenever a level appears or vanishes");
