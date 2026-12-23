@@ -24,6 +24,12 @@ fi
 printf "$sys$sys" >"$dir/two.itch"
 "$stats" --window 20 "$dir/two.itch" >"$dir/out" || fail "--window cutting a whole frame exited nonzero: $(cat "$dir/out")"
 
+# A budget below the first frame replays nothing: UNMEASURED, and not exit 0.
+"$stats" --window 1 "$dir/two.itch" >"$dir/out" && fail "--window replaying zero frames exited 0"
+if [ "$(uname)" = Darwin ]; then
+  grep -q '^  A9  *UNMEASURED ' "$dir/out" || fail "A9 is not UNMEASURED on an empty replay: $(cat "$dir/out")"
+fi
+
 # D (length 19) of ref 7, which was never added.
 printf '\000\023D\000\001\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\007' >"$dir/unknown.itch"
 "$stats" --no-residency "$dir/unknown.itch" >"$dir/out" 2>/dev/null && fail "a rejected D exited 0"
