@@ -113,9 +113,13 @@ void clean_day() {
   CHECK_EQ(f.peak_live_orders, u64(10));
   CHECK_EQ(f.peak_live_levels, u64(9));
 
-  // Removal spans: E5 at max 7 -> 2, D2 -> 6, U-old 3 -> 5.
+  // Removal spans: E5 at max 7 -> 2, D2 -> 6, U-old 3 -> 5. Refs are dense
+  // and increasing, so issue distances are the same {2, 6, 5}.
   CHECK_EQ(f.removal_span.count(), u64(3));
   CHECK_EQ(f.removal_span.max(), u64(6));
+  CHECK_EQ(f.removal_issue_distance.count(), u64(3));
+  CHECK_EQ(f.removal_issue_distance.max(), u64(6));
+  CHECK_EQ(f.removal_issue_distance.below(6), u64(2));
   CHECK_EQ(f.level_inserts, u64(13));
   CHECK_EQ(f.level_non_tail_inserts, u64(0));
   CHECK_EQ(f.refs_non_increasing_in_locate, u64(0));
@@ -166,6 +170,10 @@ void older_ref_keeps_priority() {
   CHECK(f.exec_gated == (ExecModel{2, 2}));
   CHECK_EQ(f.exec_gated_at_min_ref, u64(2));
   CHECK(!f.first_off_model);
+  // Ref 10 dies after 25 was added: one later add, though 20 below the max ref.
+  CHECK_EQ(f.removal_issue_distance.count(), u64(1));
+  CHECK_EQ(f.removal_issue_distance.max(), u64(1));
+  CHECK_EQ(f.removal_span.max(), u64(20));
   const auto t = findings(f);
   CHECK(row(t, "A1").verdict == Verdict::pass);
 }

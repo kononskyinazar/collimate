@@ -288,10 +288,11 @@ struct Facts {
   // A2: A/F/U prices (U only when its old ref is live)
   u64 priced = 0, priced_ge_dollar = 0, priced_ge_dollar_whole = 0;
 
-  // A3: the ring itself, per k; and, for reference, highest ref added so far
-  // minus the removed ref at each removal (D, E/C/X to zero, U-old).
+  // A3: the ring itself, per k. At each removal (D, E/C/X to zero, U-old):
+  // issue distance = refs the book added after this order's add and before
+  // its removal; span (for reference) = highest ref added so far - its ref.
   std::vector<RingFacts> rings;
-  Histogram removal_span;
+  Histogram removal_issue_distance, removal_span;
 
   // A4, A6 + every v0 counter; live_lookups = E/C/X/D/U whose ref is live
   u64 max_level_qty = 0, live_lookups = 0;
@@ -330,6 +331,7 @@ class Analyzer {
       for (Anchors& a : sides) a.fill(SideLevels::kUnanchored);
     f_.names.resize(kLocates);
     level_qty_.reserve(1u << 20);
+    add_seq_.reserve(1u << 22);
     for (unsigned k = kRingMin; k <= kRingMax; ++k) rings_.emplace_back(k);
   }
   Analyzer(const Analyzer&) = delete;
@@ -521,9 +523,13 @@ class Analyzer {
     }
     if (d.old_qty == 0) {
       issued_max_ = std::max(issued_max_, d.ref);
+      add_seq_.emplace(d.ref, added_++);
       for (RingSim& r : rings_) r.insert(d.ref);
     }
     if (d.new_qty == 0) {
+      const auto seq = add_seq_.find(d.ref);
+      f_.removal_issue_distance.add(added_ - seq->second - 1);
+      add_seq_.erase(seq);
       f_.removal_span.add(issued_max_ - d.ref);
       for (RingSim& r : rings_) r.remove(d.ref);
     }
@@ -582,7 +588,8 @@ class Analyzer {
   std::vector<u64> seen_;
   std::vector<u64> last_ref_;
   std::vector<RingSim> rings_;
-  u64 issued_max_ = 0;
+  std::unordered_map<u64, u64, Mix> add_seq_;  // live ref -> its ordinal among book adds
+  u64 issued_max_ = 0, added_ = 0;
   std::array<std::pair<u16, Side>, 4> touched_{};
   unsigned n_touched_ = 0;
 };
@@ -716,24 +723,45 @@ inline std::vector<Finding> findings(const Facts& f) {
         if (g.ring_lookups * den >= num * g.lookups) return g.k;
       return 0;
     };
+    const Histogram& dist = f.removal_issue_distance;
+    auto within_k = [&](u64 num, u64 den) -> unsigned {
+      for (unsigned k = kRingMin; k <= kRingMax; ++k)
+        if (dist.below(u64(1) << k) * den >= num * dist.count()) return k;
+      return 0;
+    };
     const auto def = std::ranges::find(f.rings, kRingDefault, &RingFacts::k);
     const bool ok = def != f.rings.end() && def->ring_lookups * 100 >= 99 * def->lookups;
     Finding& r = row("A3", "most E/C/X/D/U lookups find their order in the 2^k ring (k = 22)", seen(f.live_lookups, ok));
-    r.numbers = {{"a3.k_99", hit_k(99, 100)}, {"a3.k_999", hit_k(999, 1000)}};
+    r.numbers = {{"a3.k_99", hit_k(99, 100)},
+                 {"a3.k_999", hit_k(999, 1000)},
+                 {"a3.removal_k_99", within_k(99, 100)},
+                 {"a3.removal_k_999", within_k(999, 1000)}};
     for (const RingFacts& g : f.rings) {
       r.numbers.push_back({std::format("a3.k{}.ring_hit_ppm", g.k), ppm(g.ring_lookups, g.lookups)});
+      r.numbers.push_back(
+          {std::format("a3.k{}.removals_within_ppm", g.k), ppm(dist.below(u64(1) << g.k), dist.count())});
       r.numbers.push_back({std::format("a3.k{}.evictions", g.k), g.evictions});
       r.numbers.push_back({std::format("a3.k{}.peak_spill", g.k), g.peak_spill});
     }
     const Histogram& h = f.removal_span;
-    r.numbers.insert(r.numbers.end(), {{"a3.removals", h.count()},
+    r.numbers.insert(r.numbers.end(), {{"a3.removals", dist.count()},
+                                       {"a3.issue_distance_p50", dist.quantile(1, 2)},
+                                       {"a3.issue_distance_p99", dist.quantile(99, 100)},
+                                       {"a3.issue_distance_p999", dist.quantile(999, 1000)},
+                                       {"a3.issue_distance_max", dist.max()},
                                        {"a3.span_p50", h.quantile(1, 2)},
                                        {"a3.span_p99", h.quantile(99, 100)},
                                        {"a3.span_p999", h.quantile(999, 1000)},
                                        {"a3.span_max", h.max()}});
     r.notes.push_back("ring = exact replay of RingRefIndex occupancy (slot = ref & (2^k - 1), an insert evicts a live "
                       "occupant to the spill); ring_hit = lookups whose order sits in its slot, not the spill");
+    r.notes.push_back("verdict: PASS iff a3.k22.ring_hit_ppm >= 990000; the removal fractions below are SPEC A3's "
+                      "wording and do not change the verdict");
     r.notes.push_back("k_99 / k_999 = smallest k in 16..26 with >= 99% / 99.9% ring hits (0 = none)");
+    r.notes.push_back("issue distance = number of orders the book added after this order's add and before its "
+                      "removal (A, F, U-new; >= 0, so no absolute value is needed); removals_within = exact share of "
+                      "removals with issue distance < 2^k; removal_k_99 / removal_k_999 = smallest k with >= 99% / "
+                      "99.9% within (0 = none)");
     r.notes.push_back("span = highest ref added so far - removed ref, at each D, E/C/X to zero, U-old; a ring metric "
                       "only if refs increase day-wide (a1.non_increasing = 0), kept for reference; quantiles are bucket upper bounds");
   }
