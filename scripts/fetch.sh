@@ -57,7 +57,9 @@ lock_manifest() {
   done
   locked=1
 }
-unlock_manifest() { rmdir "$lock"; locked=''; }
+# Clear the flag first: a signal in between leaves a stale lock (a loud
+# timeout later) instead of letting the trap remove another fetch's lock.
+unlock_manifest() { locked=''; rmdir "$lock"; }
 
 [[ -x $stats ]] || die "$stats not built (cmake --preset release && cmake --build --preset release)"
 [[ $# -gt 0 ]] || die "usage: scripts/fetch.sh MMDDYYYY [MMDDYYYY ...]"

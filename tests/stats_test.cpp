@@ -380,6 +380,15 @@ void sub_cent_best_recenters() {
   ask.insert(5055, key_of(Side::Ask, 5055));
   CHECK(!ask.recenter(ask_anchor, W, Side::Ask));
   CHECK_EQ(ask_anchor, i64(5000 - 8 * 100));
+
+  SideLevels top;  // a bid's tick rounds up past UINT32_MAX without wrapping
+  i64 top_anchor = SideLevels::kUnanchored;
+  top.insert(4294967295u, key_of(Side::Bid, 4294967295u));
+  CHECK(!top.recenter(top_anchor, W, Side::Bid));
+  CHECK_EQ(top_anchor, i64(-5 - 8 * 100));
+  top.insert(4294967200u, key_of(Side::Bid, 4294967200u));
+  CHECK(!top.recenter(top_anchor, W, Side::Bid));
+  CHECK_EQ(top.overflow_at(top_anchor, W), u64(1));
 }
 
 // A feed whose only book message is rejected observes no assumption.

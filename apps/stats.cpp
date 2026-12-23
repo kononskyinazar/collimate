@@ -140,6 +140,7 @@ st::Residency measure_residency(wire::Bytes b, u64 file_bytes) {
   std::vector<st::Usage> marks;
   marks.reserve(b.size() / (kChunk * 16) + 16);
   marks.push_back(u1);
+  u64 walkable = b.size();
   {
     const auto book = std::make_unique<V0Book<>>(st::kLocates);
     u64 n = 0;
@@ -153,11 +154,13 @@ st::Residency measure_residency(wire::Bytes b, u64 file_bytes) {
     r.replay_ms = ms_since(t0);
     if (n % kChunk != 0) marks.push_back(sample(r.counters_ok));
     r.complete = res.has_value();
+    if (!res) walkable = res.error().offset;
     r.frames = res.value_or(n);
   }
   r.replay = marks.back() - u1;
 
-  const std::vector<u64> offsets = chunk_offsets(b, kChunk);
+  // Walk only the decoded prefix: a frame truncated at EOF is not walkable.
+  const std::vector<u64> offsets = chunk_offsets(b.first(static_cast<std::size_t>(walkable)), kChunk);
   r.chunks = marks.size() - 1;
   u64 start = 0;
   for (u64 i = 0; i < r.chunks; ++i) {

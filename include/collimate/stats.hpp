@@ -132,9 +132,11 @@ struct SideLevels {
     const u32 best_key = best();
     if (anchor != kUnanchored && i64(best_key) >= anchor && i64(best_key) < anchor + i64(w) * kCent) return false;
     const u32 px = key_of(s, best_key);  // key_of is its own inverse
-    const u32 tick = s == Side::Ask ? px / kCent * kCent : (px + kCent - 1) / kCent * kCent;
+    // 64-bit: a bid's tick rounds up and can pass UINT32_MAX; its key is then negative.
+    const u64 tick = s == Side::Ask ? u64(px) / kCent * kCent : (u64(px) + kCent - 1) / kCent * kCent;
+    const i64 tick_key = s == Side::Ask ? i64(tick) : i64(std::numeric_limits<u32>::max()) - i64(tick);
     const bool moved = anchor != kUnanchored;
-    anchor = i64(key_of(s, tick)) - i64(w / 8) * kCent;
+    anchor = tick_key - i64(w / 8) * kCent;
     return moved;
   }
   // Levels outside the window [anchor, anchor + W ticks) in key space.
