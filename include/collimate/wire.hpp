@@ -315,16 +315,16 @@ struct Access {
 }
 
 template <class M>
-bool typed_bytes_ok(const std::byte* p, Fault& f) noexcept {
+std::optional<Fault> typed_byte_fault(const std::byte* p) noexcept {
   if constexpr (requires { M::side_at; }) {
     const auto c = static_cast<char>(p[M::side_at]);
-    if (c != 'B' && c != 'S') return f = Fault::bad_side, false;
+    if (c != 'B' && c != 'S') return Fault::bad_side;
   }
   if constexpr (requires { M::printable_at; }) {
     const auto c = static_cast<char>(p[M::printable_at]);
-    if (c != 'Y' && c != 'N') return f = Fault::bad_printable, false;
+    if (c != 'Y' && c != 'N') return Fault::bad_printable;
   }
-  return true;
+  return std::nullopt;
 }
 }  // namespace detail
 
@@ -335,7 +335,6 @@ Result scan(Bytes bytes, C&& consume) {
   const std::size_t size = bytes.size();
   std::size_t off = 0;
   u64 frame = 0;
-  Fault f{};
   auto fail = [&](Fault why) { return Result(std::unexpect, detail::describe(bytes, off, frame, why)); };
   while (off != size) {
     const std::size_t left = size - off;
@@ -348,7 +347,7 @@ Result scan(Bytes bytes, C&& consume) {
 #define COLLIMATE_WIRE_CASE(M)                                                        \
   case M::tag:                                                                        \
     if (n != M::length) [[unlikely]] return fail(Fault::bad_length);                  \
-    if (!detail::typed_bytes_ok<M>(p, f)) [[unlikely]] return fail(f);                \
+    if (const auto bad = detail::typed_byte_fault<M>(p)) [[unlikely]] return fail(*bad); \
     if (!consume(detail::Access::make<M>(p))) [[unlikely]] return fail(Fault::rejected); \
     break;
       COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CASE)
