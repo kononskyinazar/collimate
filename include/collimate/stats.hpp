@@ -13,7 +13,6 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "collimate/book.hpp"
@@ -130,6 +129,11 @@ struct SideLevels {
   }
 };
 
+struct RingFacts {
+  unsigned k;
+  u64 lookups, ring_lookups, evictions, peak_spill;
+};
+
 // SPEC §5.4 RingRefIndex occupancy for one k. Each live order sits in either its
 // ring slot or the spill, so a counter suffices for spill occupancy.
 class RingSim {
@@ -152,12 +156,7 @@ class RingSim {
     ++lookups_;
     spill_lookups_ += slot(ref) != tag(ref);
   }
-
-  unsigned k() const noexcept { return k_; }
-  u64 lookups() const noexcept { return lookups_; }
-  u64 ring_lookups() const noexcept { return lookups_ - spill_lookups_; }
-  u64 evictions() const noexcept { return evictions_; }
-  u64 peak_spill() const noexcept { return peak_spill_; }
+  RingFacts facts() const noexcept { return {k_, lookups_, lookups_ - spill_lookups_, evictions_, peak_spill_}; }
 
  private:
   u32& slot(u64 ref) noexcept { return slot_[static_cast<std::size_t>(ref & ((u64(1) << k_) - 1))]; }
@@ -233,11 +232,6 @@ struct CrossSnapshot {
   std::vector<Crossed> examples;
 };
 
-struct RingFacts {
-  unsigned k;
-  u64 lookups, ring_lookups, evictions, peak_spill;
-};
-
 struct Facts {
   u64 bytes = 0, frames = 0;
   std::optional<wire::Error> decode_error;
@@ -287,7 +281,7 @@ class Analyzer {
  public:
   Analyzer() : book_(kLocates, Tap{this}), sides_(kLocates), last_ref_(kLocates) {
     f_.names.resize(kLocates);
-    level_qty_.reserve(1u << 20);
+    levels_.reserve(1u << 20);
     add_seq_.reserve(1u << 22);
     for (unsigned k = kRingMin; k <= kRingMax; ++k) rings_.emplace_back(k);
   }
@@ -325,10 +319,9 @@ class Analyzer {
     f_.reconciles = book_.reconciles();
     f_.exec_gated = book_.exec_model();
     f_.live_orders_eof = book_.live_orders();
-    f_.live_levels_eof = level_qty_.size();
+    f_.live_levels_eof = levels_.size();
     snapshot("EOF");
-    for (const RingSim& g : rings_)
-      f_.rings.push_back({g.k(), g.lookups(), g.ring_lookups(), g.evictions(), g.peak_spill()});
+    for (const RingSim& g : rings_) f_.rings.push_back(g.facts());
     return std::move(f_);
   }
 
@@ -336,11 +329,11 @@ class Analyzer {
   // Level keys vary in their high (locate) bits; mix them because libc++ uses
   // power-of-two buckets with identity std::hash<u64>.
   struct Mix {
-    std::size_t operator()(u64 x) const noexcept {
-      x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-      x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
-      return static_cast<std::size_t>(x ^ (x >> 31));
-    }
+    std::size_t operator()(u64 x) const noexcept { return static_cast<std::size_t>(DigestSink::G(x, 0, 0, Side::Bid)); }
+  };
+  struct LevelState {
+    u64 qty = 0;
+    bool reordered = false;
   };
   struct Tap {
     Analyzer* a;
@@ -375,7 +368,7 @@ class Analyzer {
       ++f_.level_non_tail_inserts;
       note_first(f_.first_non_tail_insert, frame, M::tag, ref, book_.level(l.locate, l.side, l.price).tail_ref,
                  m.timestamp());
-      reordered_levels_.insert(level_key(l.locate, l.side, l.price));
+      levels_[level_key(l.locate, l.side, l.price)].reordered = true;
     }
     ++f_.priced;
     if (px >= kDollar) {
@@ -435,7 +428,8 @@ class Analyzer {
   // Levels that only took tail inserts have arrival order == ref order. Walk
   // reordered levels explicitly so min_ref does not rely on v0's queue order.
   u64 min_ref_of(const Links& o, u64 head) const {
-    if (!reordered_levels_.contains(level_key(o.locate, o.side, o.price))) return head;
+    const auto it = levels_.find(level_key(o.locate, o.side, o.price));
+    if (it == levels_.end() || !it->second.reordered) return head;
     u64 lo = head;
     for (u64 r = head; r != 0; r = book_.links(r).next_ref) lo = std::min(lo, r);
     return lo;
@@ -468,7 +462,7 @@ class Analyzer {
 
   void on_delta(const Delta& d) {
     const u64 k = level_key(d.locate, d.side, d.price);
-    u64& q = level_qty_[k];
+    u64& q = levels_[k].qty;
     const bool created = q == 0;
     q = q + d.new_qty - d.old_qty;
     f_.max_level_qty = std::max(f_.max_level_qty, q);
@@ -477,8 +471,7 @@ class Analyzer {
       L.insert(d.price, key_of(d.side, d.price));
       touched_[n_touched_++] = {d.locate, d.side};
     } else if (q == 0) {
-      level_qty_.erase(k);
-      reordered_levels_.erase(k);
+      levels_.erase(k);
       L.erase(d.price, key_of(d.side, d.price));
       touched_[n_touched_++] = {d.locate, d.side};
     }
@@ -510,7 +503,7 @@ class Analyzer {
 
   void settle() {
     f_.peak_live_orders = std::max<u64>(f_.peak_live_orders, book_.live_orders());
-    f_.peak_live_levels = std::max<u64>(f_.peak_live_levels, level_qty_.size());
+    f_.peak_live_levels = std::max<u64>(f_.peak_live_levels, levels_.size());
     for (unsigned t = 0; t < n_touched_; ++t) {
       const auto [loc, s] = touched_[t];
       TrackedSide& L = sides_[loc][static_cast<std::size_t>(s)];
@@ -528,8 +521,8 @@ class Analyzer {
   V0Book<Tap> book_;
   TradingGate gate_;
   std::vector<std::array<TrackedSide, 2>> sides_;
-  std::unordered_map<u64, u64, Mix> level_qty_, add_seq_;
-  std::unordered_set<u64, Mix> reordered_levels_;
+  std::unordered_map<u64, LevelState, Mix> levels_;
+  std::unordered_map<u64, u64, Mix> add_seq_;
   std::vector<u64> seen_, last_ref_;
   std::vector<RingSim> rings_;
   u64 issued_max_ = 0, added_ = 0;

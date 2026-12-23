@@ -179,7 +179,8 @@ void units_and_anchor_policy() {
   ring.lookup(5);
   ring.remove(1);
   ring.insert(9);
-  CHECK(ring.evictions() == 2 && ring.peak_spill() == 1 && ring.lookups() == 2 && ring.ring_lookups() == 1);
+  const RingFacts rf = ring.facts();
+  CHECK(rf.evictions == 2 && rf.peak_spill == 1 && rf.lookups == 2 && rf.ring_lookups == 1);
 
   static_assert(ticks_from_best(10001, 10100) == 1 && ticks_from_best(10001, 16400) == 64);
   static_assert(ticks_from_best(10100, 10001) == 0);
