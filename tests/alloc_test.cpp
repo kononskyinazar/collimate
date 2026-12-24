@@ -1,4 +1,4 @@
-// v2 and v2b do not allocate while they replay (SPEC §6.9).
+// v2, v2b and v3 do not allocate while they replay (SPEC §6.9).
 #include <cstdlib>
 #include <new>
 
@@ -50,7 +50,7 @@ std::size_t replay(Book book, const std::vector<Event>& trace) {
 }  // namespace
 
 int main() {
-  constexpr Caps caps{256, 72, kTraceLocates, 32};
+  constexpr Caps caps = kTraceCaps;
   const auto trace = make_trace(11, 50'000);
   // Controls. Plain and over-aligned allocations are both counted.
   CHECK(replay(V1Book<>(caps), trace) > 0);
@@ -60,4 +60,5 @@ int main() {
 
   CHECK_EQ(replay(V2Book<>(caps), trace), 0u);
   CHECK_EQ(replay(V2bBook<>(caps, RingRefIndex(caps.orders, 6)), trace), 0u);
+  CHECK_EQ(replay(V3Book<NullSink, 64>(caps, RingRefIndex(caps.orders, 6)), trace), 0u);
 }

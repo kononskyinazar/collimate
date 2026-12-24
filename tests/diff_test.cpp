@@ -1,4 +1,4 @@
-// v1, v2 and v2b against v0 on generated traces, with a full walk after every
+// Every fast book against v0 on generated traces, with a full walk after every
 // update. Then planted bugs, which the same comparison must find and shrink.
 // usage: diff_test [updates] [seeds]
 #include <cstdlib>
@@ -12,7 +12,7 @@ using namespace fixture;
 
 namespace {
 
-constexpr Caps kCaps{256, 72, kTraceLocates, 32};  // 3 symbols, 2 sides, 12 prices
+constexpr Caps kCaps = kTraceCaps;
 constexpr int kRingBits = 6;
 
 // Forgets an order when a newer one takes its ring slot.
@@ -116,7 +116,8 @@ int main(int argc, char** argv) {
   const u64 seeds = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 3;
   for (u64 seed = 1; seed <= seeds; ++seed) {
     Lockstep run(kTraceLocates, V1Book<AuditSink>(kCaps), V2Book<AuditSink>(kCaps),
-                 V2bBook<AuditSink>(kCaps, RingRefIndex(kCaps.orders, kRingBits)));
+                 V2bBook<AuditSink>(kCaps, RingRefIndex(kCaps.orders, kRingBits)),
+                 V3Book<AuditSink, 64>(kCaps, RingRefIndex(kCaps.orders, kRingBits)));
     for (const Event& e : make_trace(seed, updates)) {
       const bool same = run.step(e) && run.walk();
       if (const auto& m = run.mismatch()) std::fprintf(stderr, "seed %llu, book %zu: %s\n", (unsigned long long)seed, m->book, m->what);
@@ -125,7 +126,7 @@ int main(int argc, char** argv) {
     CHECK(run.v0().violations().total() == 0 && run.v0().reconciles());
   }
 
-  finds_and_shrinks("leaky ring", 3, [] { return FastBook<LeakyRing, SortedLadder, AuditSink>(kCaps, {}); });
+  finds_and_shrinks("leaky ring", 4, [] { return FastBook<LeakyRing, SortedLadder, AuditSink>(kCaps, {}); });
   finds_and_shrinks("sticky ladder", 2, [] {
     return FastBook<FlatRefIndex, StickyLadder, AuditSink>({256, 60'000, kTraceLocates, 60'000});
   });

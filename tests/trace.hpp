@@ -1,8 +1,10 @@
 #pragma once
+#include <array>
 #include <random>
 #include <unordered_set>
 #include <vector>
 
+#include "collimate/fast_book.hpp"
 #include "collimate/verify.hpp"
 
 namespace fixture {
@@ -11,15 +13,20 @@ using namespace collimate;
 
 inline constexpr u16 kTraceLocates = 3;
 
-// Valid adversarial trace: 3 symbols, 12 prices, ring and low-32-bit ref
+// Every level holds one of at most 200 live orders, plus the one a replace is adding.
+inline constexpr Caps kTraceCaps{256, 256, kTraceLocates, 256};
+
+// Valid adversarial trace: 3 symbols, crowded prices near the touch, far prices
+// that move a 64-tick window, sub-penny and extreme prices, ring and low-32-bit ref
 // collisions, older references, references that wrap below 0, same-price replaces, and pool-slot reuse.
 inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
   std::mt19937_64 rng(seed);
   // Not std::uniform_int_distribution, whose results differ between libraries.
   auto pick = [&](u64 lo, u64 hi) { return lo + rng() % (hi - lo + 1); };
   auto price = [&] {
-    const u64 p = pick(1, 6) * 100;
-    return u32(p + (pick(0, 9) == 0));
+    if (pick(0, 199) == 0) return std::array{0u, 100u, 4'294'967'200u, ~0u}[pick(0, 3)];
+    const u64 tick = 1'000 + pick(1, 6) + (pick(0, 9) == 0 ? 40 * pick(0, 20) : 0);
+    return u32(tick * 100 + (pick(0, 9) == 0));
   };
   struct Live {
     u64 ref;

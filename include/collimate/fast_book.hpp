@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -205,55 +206,223 @@ concept PriceLadder = requires(L& l, const L& cl, Side s, u32 px, u32 n, u32 (*m
   { cl.find(s, px) } -> std::same_as<u32>;
   { cl.best(s) } -> std::same_as<u32>;
   cl.for_each(s, [](u32) {});  // best to worst
+  { cl.audit(s) } -> std::same_as<bool>;
 };
 
-// v1, v2, v2b. Sorted worst to best, so scans start at the busy end.
-class SortedLadder {
+// One side, sorted worst to best, so scans start at the busy end.
+class SortedSide {
  public:
-  void reserve(u32 levels_per_side) {
-    for (auto& v : v_) v.reserve(levels_per_side);
-  }
-  template <class Make>
-  u32 find_or_create(Side s, u32 px, Make&& make) {
-    auto& v = v_[u8(s)];
-    const u32 key = key_of(s, px);
-    const auto i = scan(v, key);
-    if (i != v.begin() && i[-1].key == key) [[likely]] return i[-1].lvl;
-    return insert_at(v, i, key, make());
-  }
-  void erase(Side s, u32 px) {
-    auto& v = v_[u8(s)];
-    v.erase(scan(v, key_of(s, px)) - 1);
-  }
-  u32 find(Side s, u32 px) const noexcept {
-    const auto& v = v_[u8(s)];
-    const u32 key = key_of(s, px);
-    const auto i = scan(v, key);
-    return i != v.begin() && i[-1].key == key ? i[-1].lvl : 0;
-  }
-  u32 best(Side s) const noexcept { return v_[u8(s)].empty() ? 0 : v_[u8(s)].back().lvl; }
-  template <class F>
-  void for_each(Side s, F&& f) const {
-    for (std::size_t i = v_[u8(s)].size(); i--;) f(v_[u8(s)][i].lvl);
-  }
-
- private:
   struct Entry {
     u32 key, lvl;
   };
-  using Entries = std::vector<Entry>;
-  [[gnu::noinline]] static u32 insert_at(Entries& v, Entries::const_iterator i, u32 key, u32 lvl) {
-    if (v.size() == v.capacity()) [[unlikely]] out_of_capacity("price ladder");
-    v.insert(i, {key, lvl});
+  void reserve(u32 levels) { v_.reserve(levels); }
+  template <class Make>
+  u32 find_or_create(u32 key, Make&& make) {
+    const auto i = scan(key);
+    if (i != v_.begin() && i[-1].key == key) [[likely]] return i[-1].lvl;
+    return insert_at(i, key, make());
+  }
+  void erase(u32 key) { v_.erase(scan(key) - 1); }
+  u32 find(u32 key) const noexcept {
+    const auto i = scan(key);
+    return i != v_.begin() && i[-1].key == key ? i[-1].lvl : 0;
+  }
+  const std::vector<Entry>& entries() const noexcept { return v_; }
+  bool audit() const noexcept {
+    return std::ranges::adjacent_find(v_, std::ranges::less_equal{}, &Entry::key) == v_.end();
+  }
+
+  // Merges in n entries that next() yields best to worst. Works in place from the best end.
+  template <class Next>
+  void merge(std::size_t n, Next&& next) {
+    std::size_t from = v_.size(), to = from + n;
+    if (to > v_.capacity()) [[unlikely]] out_of_capacity("price ladder");
+    v_.resize(to);
+    while (n--) {
+      const Entry e = next();
+      while (from && v_[from - 1].key < e.key) v_[--to] = v_[--from];
+      v_[--to] = e;
+    }
+  }
+  // Drops the entries that take() accepts.
+  template <class Take>
+  void extract(Take&& take) { std::erase_if(v_, take); }
+
+ private:
+  using Iter = std::vector<Entry>::const_iterator;
+  [[gnu::noinline]] u32 insert_at(Iter i, u32 key, u32 lvl) {
+    if (v_.size() == v_.capacity()) [[unlikely]] out_of_capacity("price ladder");
+    v_.insert(i, {key, lvl});
     return lvl;
   }
   // One past the last entry whose key is >= key.
-  static Entries::const_iterator scan(const Entries& v, u32 key) noexcept {
-    auto i = v.end();
-    while (i != v.begin() && i[-1].key < key) --i;
+  Iter scan(u32 key) const noexcept {
+    auto i = v_.end();
+    while (i != v_.begin() && i[-1].key < key) --i;
     return i;
   }
-  std::array<Entries, 2> v_;
+  std::vector<Entry> v_;
+};
+
+// v1, v2, v2b.
+class SortedLadder {
+ public:
+  void reserve(u32 levels_per_side) {
+    for (SortedSide& x : sides_) x.reserve(levels_per_side);
+  }
+  template <class Make>
+  u32 find_or_create(Side s, u32 px, Make&& make) { return sides_[u8(s)].find_or_create(key_of(s, px), make); }
+  void erase(Side s, u32 px) { sides_[u8(s)].erase(key_of(s, px)); }
+  u32 find(Side s, u32 px) const noexcept { return sides_[u8(s)].find(key_of(s, px)); }
+  u32 best(Side s) const noexcept {
+    const auto& v = sides_[u8(s)].entries();
+    return v.empty() ? 0 : v.back().lvl;
+  }
+  template <class F>
+  void for_each(Side s, F&& f) const {
+    const auto& v = sides_[u8(s)].entries();
+    for (std::size_t i = v.size(); i--;) f(v[i].lvl);
+  }
+  bool audit(Side s) const noexcept { return sides_[u8(s)].audit(); }
+
+ private:
+  std::array<SortedSide, 2> sides_;
+};
+
+// v3. Each side has a window of W whole-cent ticks, indexed by price, and a
+// sorted overflow for every other price. best() reads both, so where the window
+// sits changes speed and never results (SPEC §5.4).
+template <u32 W>
+  requires(std::has_single_bit(W) && W >= 64 && W <= 4096)
+class DenseLadder {
+ public:
+  void reserve(u32 levels_per_side) {
+    for (Half& h : halves_) h.overflow.reserve(levels_per_side);
+  }
+  template <class Make>
+  u32 find_or_create(Side s, u32 px, Make&& make) {
+    Half& h = halves_[u8(s)];
+    const u32 r = h.slot_of(s, px);
+    if (r >= W) [[unlikely]] return overflow_find_or_create(h, s, px, make);
+    if (!h.slot[r]) h.set(r, make());
+    return h.slot[r];
+  }
+  void erase(Side s, u32 px) {
+    Half& h = halves_[u8(s)];
+    const u32 r = h.slot_of(s, px);
+    if (r < W) [[likely]] h.clear(r);
+    else h.overflow.erase(key_of(s, px));
+  }
+  u32 find(Side s, u32 px) const noexcept {
+    const Half& h = halves_[u8(s)];
+    const u32 r = h.slot_of(s, px);
+    return r < W ? h.slot[r] : h.overflow.find(key_of(s, px));
+  }
+  u32 best(Side s) const noexcept {
+    const Half& h = halves_[u8(s)];
+    const u32 r = h.next(0);
+    if (h.overflow_leads(s, r)) return h.overflow.entries().back().lvl;
+    return r < W ? h.slot[r] : 0;
+  }
+  template <class F>
+  void for_each(Side s, F&& f) const {
+    const Half& h = halves_[u8(s)];
+    const auto& v = h.overflow.entries();
+    std::size_t i = v.size();
+    for (u32 r = h.next(0);; r = h.next(r + 1)) {
+      while (i && (r == W || v[i - 1].key < h.key_at(s, r))) f(v[--i].lvl);
+      if (r == W) return;
+      f(h.slot[r]);
+    }
+  }
+  // Bits match slots, the summary matches the bits, and overflow holds no window price.
+  bool audit(Side s) const noexcept {
+    const Half& h = halves_[u8(s)];
+    bool ok = h.overflow.audit();
+    for (u32 r = 0; r < W; ++r) ok &= (h.bits[r / 64] >> (r % 64) & 1) == (h.slot[r] != 0);
+    for (u32 w = 0; w < 64; ++w) ok &= (h.summary >> w & 1) == (w < W / 64 && h.bits[w] != 0);
+    for (const auto& e : h.overflow.entries()) ok &= h.slot_of(s, key_of(s, e.key)) >= W;
+    return ok;
+  }
+  u64 recenters() const noexcept { return u64(halves_[0].recenters) + halves_[1].recenters; }
+
+ private:
+  static constexpr u32 kTick = 100;  // one cent in Price(4)
+
+  struct Half {
+    u32 anchor = 0;  // tick key of slot 0
+    u32 recenters = 0;
+    u64 summary = 0;  // bit w is set when bits[w] != 0
+    std::array<u64, W / 64> bits{};
+    SortedSide overflow;
+    std::array<u32, W> slot{};  // level index, 0 = empty
+
+    // The window slot of px, or W or more if px belongs in the overflow.
+    u32 slot_of(Side s, u32 px) const noexcept {
+      const u32 tick = px / kTick;
+      return tick * kTick == px ? key_of(s, tick) - anchor : W;
+    }
+    u32 key_at(Side s, u32 r) const noexcept { return key_of(s, key_of(s, anchor + r) * kTick); }
+    // The first occupied slot at or after r, or W.
+    u32 next(u32 r) const noexcept {
+      if (r == W) return W;
+      u32 w = r / 64;
+      u64 word = bits[w] & ~u64{0} << (r % 64);
+      if (!word) {
+        const u64 later = summary & ~u64{1} << w;
+        if (!later) return W;
+        w = u32(std::countr_zero(later));
+        word = bits[w];
+      }
+      return w * 64 + u32(std::countr_zero(word));
+    }
+    void set(u32 r, u32 lvl) noexcept {
+      slot[r] = lvl;
+      bits[r / 64] |= u64{1} << (r % 64);
+      summary |= u64{1} << (r / 64);
+    }
+    void clear(u32 r) noexcept {
+      slot[r] = 0;
+      if (!(bits[r / 64] &= ~(u64{1} << (r % 64)))) summary &= ~(u64{1} << (r / 64));
+    }
+    // True if the best overflow price beats slot r, the window's best (W = empty window).
+    bool overflow_leads(Side s, u32 r) const noexcept {
+      const auto& v = overflow.entries();
+      return !v.empty() && (r == W || v.back().key < key_at(s, r));
+    }
+
+    // Moves the window so that the overflow's best lands at slot W/8. That leaves
+    // room for the price to improve. Only level indices move.
+    [[gnu::noinline]] void recenter(Side s) {
+      ++recenters;
+      const u32 best_px = key_of(s, overflow.entries().back().key);
+      std::size_t n = 0;
+      for (const u64 word : bits) n += std::size_t(std::popcount(word));
+      overflow.merge(n, [&, r = next(0)] mutable {
+        const SortedSide::Entry e{key_at(s, r), std::exchange(slot[r], 0u)};
+        r = next(r + 1);
+        return e;
+      });
+      bits = {};
+      summary = 0;
+      anchor = key_of(s, best_px / kTick) - W / 8;
+      overflow.extract([&](const SortedSide::Entry& e) {
+        const u32 r = slot_of(s, key_of(s, e.key));
+        if (r < W) set(r, e.lvl);
+        return r < W;
+      });
+    }
+  };
+
+  template <class Make>
+  [[gnu::noinline]] static u32 overflow_find_or_create(Half& h, Side s, u32 px, Make& make) {
+    const u32 lvl = h.overflow.find_or_create(key_of(s, px), make);
+    // The side's best left the window. A sub-penny best cannot be a slot, so it stays.
+    if (h.overflow_leads(s, h.next(0)) && key_of(s, h.overflow.entries().back().key) % kTick == 0) h.recenter(s);
+    return lvl;
+  }
+
+  std::array<Half, 2> halves_;
 };
 
 struct Caps {
@@ -352,6 +521,7 @@ class FastBook {
     std::vector<bool> live_orders(orders_.size()), live_levels(levels_.size());
     for (std::size_t loc = 0; loc < ladders_.size(); ++loc)
       for (const Side s : {Side::Bid, Side::Ask}) {
+        if (!ladders_[loc].audit(s)) return false;  // first, because for_each trusts the ladder
         u32 prev_lvl = 0;
         ladders_[loc].for_each(s, [&](u32 lvl) {
           const Level& L = levels_[lvl];
@@ -375,6 +545,12 @@ class FastBook {
       }
     return ok && refs_.count() == n_orders && orders_.partitioned(std::move(live_orders)) &&
            levels_.partitioned(std::move(live_levels));
+  }
+
+  u64 recenters() const noexcept requires requires(const Ladder& l) { l.recenters(); } {
+    u64 n = 0;
+    for (const Ladder& l : ladders_) n += l.recenters();
+    return n;
   }
 
   S& sink() noexcept { return sink_; }
@@ -449,5 +625,7 @@ template <Sink S = NullSink>
 using V2Book = FastBook<FlatRefIndex, SortedLadder, S>;
 template <Sink S = NullSink>
 using V2bBook = FastBook<RingRefIndex, SortedLadder, S>;
+template <Sink S = NullSink, u32 W = 1024>
+using V3Book = FastBook<RingRefIndex, DenseLadder<W>, S>;
 
 }  // namespace collimate

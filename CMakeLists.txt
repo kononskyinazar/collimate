@@ -26,7 +26,7 @@ add_library(collimate INTERFACE)
 target_include_directories(collimate INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(collimate INTERFACE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow)
 if(COLLIMATE_SANITIZE)
-  target_compile_options(collimate INTERFACE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+  target_compile_options(collimate INTERFACE -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
   target_link_options(collimate INTERFACE -fsanitize=address,undefined)
 endif()
 

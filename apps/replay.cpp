@@ -1,6 +1,6 @@
 // replay: run one ITCH day through a book.
-//   replay --book=v0|v1|v2|v2b FILE    prints frames, live orders and the digest
-//   replay --book=diff FILE            v1, v2 and v2b against v0 after every update
+//   replay --book=v0|v1|v2|v2b|v3 FILE    prints frames, live orders and the digest
+//   replay --book=diff FILE            every other book against v0 after every update
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -18,7 +18,7 @@ using ull = unsigned long long;
 namespace {
 
 constexpr u64 kWalkEvery = 5'000'000;
-constexpr const char* kNames[] = {"v1", "v2", "v2b"};
+constexpr const char* kNames[] = {"v1", "v2", "v2b", "v3"};
 
 template <class Book>
 wire::Result scan_into(wire::Bytes bytes, Book& book, auto&& every_frame) {
@@ -45,6 +45,7 @@ int run(wire::Bytes bytes, Book book) {
   // Unwarmed and unpinned, page faults included. Not a benchmark (SPEC §7).
   std::printf("frames\t%llu\nlive_orders\t%zu\ndigest\t%016llx\nconsistent\t%d\nrough_ns_per_frame\t%llu\n", ull(*r),
               live, ull(book.sink().value()), ok, ull(*r ? ns / *r : 0));
+  if constexpr (requires { book.recenters(); }) std::printf("recenters\t%llu\n", ull(book.recenters()));
   return ok ? 0 : 1;
 }
 
@@ -76,7 +77,8 @@ void dump_history(wire::Bytes bytes, u64 last_frame) {
 
 int diff(wire::Bytes bytes) {
   const Caps& c = kDayCaps;
-  Lockstep books(c.locates, V1Book<AuditSink>(c), V2Book<AuditSink>(c), V2bBook<AuditSink>(c));
+  Lockstep books(c.locates, V1Book<AuditSink>(c), V2Book<AuditSink>(c), V2bBook<AuditSink>(c),
+                 V3Book<AuditSink>(c));
   EventBook lockstep{[&](const Event& e) { return books.step(e); }};
   u64 frame = 0, walks = 0;
   auto every_frame = [&] { return ++frame % kWalkEvery != 0 || (++walks, books.walk()); };
@@ -103,7 +105,7 @@ int diff(wire::Bytes bytes) {
 int main(int argc, char** argv) {
   const std::string_view book = argc == 3 ? argv[1] : "";
   if (!book.starts_with("--book=")) {
-    std::fputs("usage: replay --book=v0|v1|v2|v2b|diff FILE\n", stderr);
+    std::fputs("usage: replay --book=v0|v1|v2|v2b|v3|diff FILE\n", stderr);
     return 2;
   }
   const Mapping map(argv[2]);
@@ -115,6 +117,7 @@ int main(int argc, char** argv) {
   if (name == "v1") return run(bytes, V1Book<DigestSink>(c));
   if (name == "v2") return run(bytes, V2Book<DigestSink>(c));
   if (name == "v2b") return run(bytes, V2bBook<DigestSink>(c));
+  if (name == "v3") return run(bytes, V3Book<DigestSink>(c));
   std::fprintf(stderr, "replay: unknown book %s\n", argv[1] + 7);
   return 2;
 }

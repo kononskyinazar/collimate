@@ -11,7 +11,7 @@ add='\000\044A\000\001\000\000'$z6'\000\000\000\000\000\000\000\007B\000\000\000
 del='\000\023D\000\001\000\000'$z6'\000\000\000\000\000\000\000\007'
 
 printf "$add" >"$dir/one.itch"
-for book in v0 v1 v2 v2b; do
+for book in v0 v1 v2 v2b v3; do
   "$replay" --book=$book "$dir/one.itch" >"$dir/$book" || fail "$book exited nonzero"
   grep -Eqx 'digest	[0-9a-f]{16}' "$dir/$book" || fail "$book printed no digest"
   grep -qx 'live_orders	1' "$dir/$book" || fail "$book: $(cat "$dir/$book")"
@@ -21,7 +21,7 @@ done
 grep -qx 'mismatches	0' "$dir/out" || fail "diff: $(cat "$dir/out")"
 
 printf "$add$del$del" >"$dir/bad.itch"
-for book in v0 v1 v2 v2b diff; do
+for book in v0 v1 v2 v2b v3 diff; do
   "$replay" --book=$book "$dir/bad.itch" >"$dir/out" 2>"$dir/err" && fail "$book accepted a delete of a dead order"
   grep -q 'frame 2, offset 59' "$dir/err" || fail "$book: $(cat "$dir/err")"
 done

@@ -49,16 +49,28 @@ void rejects_malformed(Make&& make) {
   CHECK(book.add(1, 30, Side::Bid, kMax - 100, 500) && book.level(1, Side::Bid, 500).qty == kMax && book.consistent());
 }
 
-// Three adds at three prices, in a child process.
-bool aborts(const Caps& c, u32 index_orders) {
+// Runs work in a child process.
+template <class Work>
+bool aborts(Work&& work) {
   const pid_t pid = fork();
   if (pid == 0) {
-    V2Book<> b(c, FlatRefIndex(index_orders));
-    for (u32 i = 1; i <= 3; ++i) (void)b.add(1, i, Side::Bid, 1, i);
+    work();
     _exit(0);
   }
   int status = 0;
   return waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+}
+
+template <class Book>
+void add_bids(Book book, std::initializer_list<u32> prices) {
+  u64 ref = 0;
+  for (const u32 px : prices) CHECK(book.add(1, ++ref, Side::Bid, 1, px));
+}
+bool v2_aborts(const Caps& c, u32 index_orders) {
+  return aborts([&] { add_bids(V2Book<>(c, FlatRefIndex(index_orders)), {1, 2, 3}); });
+}
+bool v3_aborts(u32 levels_per_side, std::initializer_list<u32> prices) {
+  return aborts([&] { add_bids(V3Book<NullSink, 64>({9, 9, 2, levels_per_side}, RingRefIndex(9, 6)), prices); });
 }
 
 }  // namespace
@@ -67,6 +79,7 @@ int main() {
   rejects_malformed([] { return V1Book<>(kCaps); });
   rejects_malformed([] { return V2Book<>(kCaps); });
   rejects_malformed([] { return V2bBook<>(kCaps, RingRefIndex(kCaps.orders, 6)); });
+  rejects_malformed([] { return V3Book<NullSink, 64>(kCaps, RingRefIndex(kCaps.orders, 6)); });
 
   Pool<Level, &Level::head> pool(3);
   (void)pool.alloc("level"), (void)pool.alloc("level");
@@ -75,9 +88,15 @@ int main() {
   CHECK(!pool.partitioned({false, true, true, false}));   // slot 2 is live and free
   CHECK(!pool.partitioned({false, false, false, false}));  // slot 1 is neither
 
-  CHECK(!aborts({3, 3, 2, 3}, 4));
-  CHECK(aborts({2, 3, 2, 3}, 4));  // orders
-  CHECK(aborts({3, 2, 2, 3}, 4));  // levels
-  CHECK(aborts({3, 3, 2, 2}, 4));  // levels on one side
-  CHECK(aborts({3, 3, 2, 3}, 2));  // reference index
+  CHECK(!v2_aborts({3, 3, 2, 3}, 4));
+  CHECK(v2_aborts({2, 3, 2, 3}, 4));  // orders
+  CHECK(v2_aborts({3, 2, 2, 3}, 4));  // levels
+  CHECK(v2_aborts({3, 3, 2, 2}, 4));  // levels on one side
+  CHECK(v2_aborts({3, 3, 2, 3}, 2));  // reference index
+
+  CHECK(!v3_aborts(3, {1, 2, 3}));
+  CHECK(v3_aborts(2, {1, 2, 3}));  // sub-penny levels go to the overflow
+  // Three window levels, then a price far above them recenters all four.
+  CHECK(!v3_aborts(4, {100'000, 99'900, 99'800, 900'000}));
+  CHECK(v3_aborts(3, {100'000, 99'900, 99'800, 900'000}));
 }
