@@ -391,8 +391,8 @@ class DenseLadder {
       return !v.empty() && (r == W || v.back().key < key_at(s, r));
     }
 
-    // Moves the window so that the overflow's best lands at slot W/8. That leaves
-    // room for the price to improve. Only level indices move.
+    // Moves the window so that the overflow's best lands at slot W/8, leaving room
+    // for the price to improve. Moves (key, level index) pairs in place; levels stay put.
     [[gnu::noinline]] void recenter(Side s) noexcept {
       ++recenters;
       const u32 best_px = key_of(s, overflow.entries().back().key);
