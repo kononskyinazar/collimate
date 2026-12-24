@@ -1,15 +1,31 @@
-# External cross-check tools: W1 capability test
+# External cross-check tools
 
-Scope: SPEC §6.8, W1 slice. This page records what two third-party ITCH tools can and cannot produce at pinned commits, and what claims W3 can make from each.
+## W3 cross-check
 
-## Verdict
+`python3 scripts/crosscheck.py [--full] FILE` clones both tools at the pinned commits and runs each next to `dump`. The adapters in `scripts/crosscheck/` print the same text rows as `dump`, and the script compares the two outputs byte for byte. It fails on a difference, a nonzero exit code or empty output.
+
+| Compared with | Rows | 12302019 |
+|---|---|---|
+| `bbalouki/itch` | every field after the header, one generated frame of each of the 23 types | 23 equal |
+| `bbalouki/itch` | the same fields, first 6,000,000 frames | 6,000,000 equal |
+| `groovg/itch-book` | every field after the header of A, F, E, C, X, D and U, whole day | 263,241,937 equal |
+| `groovg/itch-book` | v3 book of AAPL, SPY, QQQ and TSLA, every 5 minutes from 04:00 to 20:00 | 4,726,551 equal |
+| `groovg/itch-book` | v3 book of all symbols, every 5 minutes from 09:30 to 10:00 | 15,112,933 equal |
+
+A book snapshot lists each price level (quantity and order count), its orders (reference and quantity) and the totals per symbol. The adapter sorts the orders of a level by reference, so queue rank is not compared.
+
+## W1 capability test
+
+This part records what two third-party ITCH tools can and cannot produce at pinned commits. Its scratch scripts were in `docs/external-tools-spike/` at commit `4b257a7`. `scripts/crosscheck.py` replaces them.
+
+### Verdict
 
 | Tool | Role | Verdict |
 |---|---|---|
 | `bbalouki/itch` | Independent decoder | The W1 comparison covers selected fields of seven message types (M). Has no book, so it supports no L, R, or Z claim. |
 | `groovg/itch-book` | Independent book | Usable for L, Z, and per-order quantities via a small C++ adapter. Ranks within a level by arrival order rather than ascending ref (SPEC §5.2, A1), so R rank is a different model. The adapter tracks MPID separately, so the R `mpid` column is not independent evidence. |
 
-## Pins
+### Pins
 
 | | `bbalouki/itch` | `groovg/itch-book` |
 |---|---|---|
@@ -25,7 +41,7 @@ Pin trees rather than tarballs, and vendor the `fixed-decimal` tarball in W3 so 
 
 Environment: Apple M5, macOS (Darwin 25.6.0), Homebrew clang 23.1.8, CMake 4.5.2, Ninja 1.13.2, Python 3.14.7.
 
-## Capability matrix
+### Capability matrix
 
 | Capability | `bbalouki/itch` | `groovg/itch-book` |
 |---|---|---|
@@ -40,7 +56,7 @@ Environment: Apple M5, macOS (Darwin 25.6.0), Homebrew clang 23.1.8, CMake 4.5.2
 | Timestamps | 48-bit integer nanoseconds (`message.timestamp`) | `hdr.timestamp` (`u48`, nanoseconds), unused by book |
 | Framing strictness | Rejects nonzero high length byte and unknown tags; drops incomplete tail | Trusts length prefix; skips and counts unknown or bad-length frames; `len == 0` stops |
 
-## Commands run and outcomes
+### Commands run and outcomes
 
 All clones and outputs stayed under `.ext/` (gitignored). No upstream build script ran with elevated rights; Python imported `bbalouki/itch` directly via `sys.path`.
 
@@ -55,7 +71,7 @@ python3 -m venv .ext/venv && .ext/venv/bin/pip install pytest
 (cd .ext/bbalouki-itch && ITCH_NO_CPP=1 ../venv/bin/python -m pytest -q tests)  # 100 passed
 ```
 
-### `itch-book` on real days
+#### `itch-book` on real days
 
 ```text
 $ itch-replay 12302019.NASDAQ_ITCH50 --book
@@ -67,7 +83,7 @@ messages 268744780   elapsed 19.669 s   13.7 M msg/s
 
 On 01302019 it processed 368,366,634 messages in 28.1 s with all fault counters at 0 and 0 crossed books at close. Neither run triggered its repair paths.
 
-### Decoder agreement (`bbalouki` vs `itch-book`)
+#### Decoder agreement (`bbalouki` vs `itch-book`)
 
 The two adapters agreed on seven projections over all of 12302019 and the first 6,000,000 frames of 01302019. Each `M` row contains frame ordinal, tag, locate, tracking number, timestamp and the fields below. The comparison excludes `F` attribution and all other message types.
 
@@ -83,52 +99,22 @@ The two adapters agreed on seven projections over all of 12302019 and the first 
 
 Per-tag counts from `bbalouki` on 12302019: `A 117145568, C 99917, D 114360997, E 5722824, F 1485888, H 8966, I 4024315, J 34, K 3, L 215161, P 1218602, Q 17836, R 8906, S 6, U 21639067, V 1, X 2787676, Y 9013`. Types `B W N h O` do not appear on 12302019.
 
-### Snapshots from `itch-book`
-
-`docs/external-tools-spike/itchbook_dump.cpp` uses only the public C++ API:
-
-```sh
-clang++ -std=c++23 -O2 -Wall -Wextra -I .ext/groovg-itch-book/include \
-  -I .ext/build-itchbook/_deps/fixed_decimal-src/cpp/include \
-  docs/external-tools-spike/itchbook_dump.cpp -o .ext/itchbook_dump
-.ext/itchbook_dump data/12302019.NASDAQ_ITCH50 t34200000000000,t36000000000000,999999999 AAPL,SPY,QQQ,TSLA
-.ext/itchbook_dump data/12302019.NASDAQ_ITCH50 t34200000000000,t36000000000000 '*'
-```
+#### Snapshots from `itch-book`
 
 - AAPL (13), QQQ (6556), SPY (7451), TSLA (7992) at 09:30 (frame 6,696,719) and 10:00 (frame 39,513,963): 37.3 s wall; 12,120 L, 46,293 R, and 8 Z rows.
 - All 8,906 directory symbols at 09:30 and 10:00: 120 MB TSV; 255,863 and 714,068 L rows, 414,434 and 1,663,112 R rows.
 - `check_snapshot.awk` verified 969,931 levels and 17,812 symbol-cuts with 0 mismatches; at 10:00 the R row sum (1,663,112) matched `live_orders()`.
 
-### Miniature scenario and rank model
+#### Miniature scenario and rank model
 
 `make_mini.py` tests 12 frames on locate 1 (adds, `F` with MPID `GSCO`, partial `X`, non-printable `C`, `E`, `U`, deletes). Partial reductions keep position, non-printable `C` reduces resting shares, and `U` moves to the tail.
 
 `make_rank.py` writes two bid adds at one price: ref 20, then older ref 10. `itchbook_dump` emits rank 0 = ref 20 and rank 1 = ref 10, while collimate puts ref 10 first because NASDAQ priority is ascending ref (SPEC §5.2, A1). The insertion rules differ on non-tail inserts (310,513 on 01302019 and 360,450 on 12302019 in `docs/stats/`).
 
-## Claim limits for §6.8
+### Claim limits for §6.8
 
 1. **`groovg/itch-book` covers L, Z, and per-order quantities, not queue rank.** Compare R rows as a set per level. Queue order is verified by collimate's own walk and A1 against NASDAQ executions (SPEC §6.3, §6.4).
-2. **R `mpid_hex` is unsupported.** The adapter side table implements our own `F`/`U` carry-over rule, so it is not independent evidence.
-3. **`bbalouki/itch` covers only the seven M projections above.**
+2. **R `mpid_hex` is unsupported.** The W1 adapter's side table implemented our own `F`/`U` carry-over rule, so it was not independent evidence. W3 does not print MPID in R rows.
+3. **`bbalouki/itch` covers decoding only.** W3 compares every field after the header for all 23 types.
 4. **Gaps in both tools:** locate ownership (A6, `itch-book` ignores message locate on updates), malformed-frame rejection contracts, halt/auction/crossed-book classification (§6.5), and non-printable `C` fills (`OnTrade` emits `E` and printable `C` only).
 5. **Coverage and caveats:** The adapter cuts before the first frame at or after each timestamp. This test did not verify timestamp monotonicity.
-
-## Adapter work for W3
-
-- Extend `itchbook_dump.cpp` with all 17 decoded `M` layouts (`offset`, `len`, `-` for absent fields), `F` fill rows, and locate-to-symbol mapping.
-- Extend `bbalouki_dump.py` to all 23 tags, compute byte offsets by summing `2 + message_size`, and add synthetic fixtures for `B W N h O`.
-- Add a streaming sorted TSV comparator in collimate that stops on the first mismatch and reports unsupported columns as gaps.
-- Vendor the `fixed-decimal` tarball with SHA-256 verification and store per-cut digests rather than 120 MB snapshots.
-
-## Reproduce
-
-```sh
-python3 docs/external-tools-spike/make_mini.py .ext/mini.itch
-.ext/itchbook_dump .ext/mini.itch 4,8,9,12 AAPL 100
-python3 docs/external-tools-spike/make_rank.py .ext/rank.itch
-.ext/itchbook_dump .ext/rank.itch 3 AAPL
-ITCH_NO_CPP=1 python3 docs/external-tools-spike/bbalouki_dump.py .ext/bbalouki-itch .ext/mini.itch 100
-awk -f docs/external-tools-spike/check_snapshot.awk snapshot.tsv
-```
-
-Spike files are evidence for this page and are not linked into collimate.
