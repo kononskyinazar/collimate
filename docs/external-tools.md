@@ -2,12 +2,12 @@
 
 ## W3 cross-check
 
-`python3 scripts/crosscheck.py [--full] FILE` clones both tools at the pinned commits and runs each next to `dump`. The adapters in `scripts/crosscheck/` print the same text rows as `dump`, and the script compares the two outputs byte for byte. It fails on a difference, a nonzero exit code or empty output.
+`python3 scripts/crosscheck.py [--full] FILE` clones both tools at the pinned commits and runs each next to `dump`. The adapters in `scripts/crosscheck/` print the same text rows as `dump`, and the script compares the two outputs byte for byte. It fails on a difference, a nonzero exit code, empty output, a cut after the end of the file or a missing symbol.
 
 | Compared with | Rows | 12302019 |
 |---|---|---|
 | `bbalouki/itch` | every field after the header, one generated frame of each of the 23 types | 23 equal |
-| `bbalouki/itch` | the same fields, first 6,000,000 frames | 6,000,000 equal |
+| `bbalouki/itch` | the same fields, whole day | 268,744,780 equal |
 | `groovg/itch-book` | every field after the header of A, F, E, C, X, D and U, whole day | 263,241,937 equal |
 | `groovg/itch-book` | v3 book of AAPL, SPY, QQQ and TSLA, every 5 minutes from 04:00 to 20:00 | 4,726,551 equal |
 | `groovg/itch-book` | v3 book of all symbols, every 5 minutes from 09:30 to 10:00 | 15,112,933 equal |

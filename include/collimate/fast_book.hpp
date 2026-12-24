@@ -321,7 +321,7 @@ class DenseLadder {
   }
   u32 best(Side s) const noexcept {
     const Half& h = halves_[u8(s)];
-    const u32 r = h.first();
+    const u32 r = h.next(0);
     if (h.overflow_leads(s, r)) return h.overflow.entries().back().lvl;
     return r < W ? h.slot[r] : 0;
   }
@@ -330,7 +330,7 @@ class DenseLadder {
     const Half& h = halves_[u8(s)];
     const auto& v = h.overflow.entries();
     std::size_t i = v.size();
-    for (u32 r = h.first();; r = h.next(r + 1)) {
+    for (u32 r = h.next(0);; r = h.next(r + 1)) {
       while (i && (r == W || v[i - 1].key < h.key_at(s, r))) f(v[--i].lvl);
       if (r == W) return;
       f(h.slot[r]);
@@ -358,20 +358,11 @@ class DenseLadder {
     std::array<u32, W> slot{};  // level index, 0 = empty
 
     // The window slot of px, or W or more if px belongs in the overflow.
-    // Exact divisibility by 100 = 4 * 25: rotr(px * 25^-1, 2) equals px / 100
-    // iff px is a whole cent, and exceeds kMaxTick otherwise.
     u32 slot_of(Side s, u32 px) const noexcept {
-      constexpr u32 kInv25 = 0xc28f5c29u, kMaxTick = ~u32{0} / kTick;
-      static_assert(kTick == 100 && u32(25u * kInv25) == 1u);
-      const u32 tick = std::rotr(px * kInv25, 2);
-      return tick <= kMaxTick ? key_of(s, tick) - anchor : W;
+      const u32 tick = px / kTick;
+      return tick * kTick == px ? key_of(s, tick) - anchor : W;
     }
     u32 key_at(Side s, u32 r) const noexcept { return key_of(s, key_of(s, anchor + r) * kTick); }
-    u32 first() const noexcept {
-      if (!summary) return W;
-      const u32 w = u32(std::countr_zero(summary));
-      return w * 64 + u32(std::countr_zero(bits[w]));
-    }
     // The first occupied slot at or after r, or W.
     u32 next(u32 r) const noexcept {
       if (r == W) return W;
@@ -407,7 +398,7 @@ class DenseLadder {
       const u32 best_px = key_of(s, overflow.entries().back().key);
       std::size_t n = 0;
       for (const u64 word : bits) n += std::size_t(std::popcount(word));
-      overflow.merge(n, [&, r = first()] mutable {
+      overflow.merge(n, [&, r = next(0)] mutable {
         const SortedSide::Entry e{key_at(s, r), std::exchange(slot[r], 0u)};
         r = next(r + 1);
         return e;
@@ -427,7 +418,7 @@ class DenseLadder {
   [[gnu::noinline]] static u32 overflow_find_or_create(Half& h, Side s, u32 px, Make& make) noexcept {
     const u32 lvl = h.overflow.find_or_create(key_of(s, px), make);
     // The side's best left the window. A sub-penny best cannot be a slot, so it stays.
-    if (h.overflow_leads(s, h.first()) && key_of(s, h.overflow.entries().back().key) % kTick == 0) h.recenter(s);
+    if (h.overflow_leads(s, h.next(0)) && key_of(s, h.overflow.entries().back().key) % kTick == 0) h.recenter(s);
     return lvl;
   }
 
@@ -533,8 +524,9 @@ class FastBook {
         if (!ladders_[loc].audit(s)) return false;  // first, because for_each trusts the ladder
         u32 prev_lvl = 0;
         ladders_[loc].for_each(s, [&](u32 lvl) {
+          if (!(ok = ok && lvl && lvl < levels_.size())) return;
           const Level& L = levels_[lvl];
-          ok = ok && lvl && L.head && ladders_[loc].find(s, L.price) == lvl &&
+          ok = L.head && ladders_[loc].find(s, L.price) == lvl &&
                (prev_lvl ? key_of(s, levels_[prev_lvl].price) < key_of(s, L.price) : ladders_[loc].best(s) == lvl);
           prev_lvl = lvl;
           live_levels[lvl] = true;

@@ -72,7 +72,7 @@ MUTANTS = [
     ("clear keeps the summary bit", BOOK, "summary &= ~(u64{1} << (r / 64));", "(void)0;", LADDER, "CHECK"),
     ("set forgets the summary bit", BOOK, "      summary |= u64{1} << (r / 64);\n", "", LADDER, "CHECK"),
     ("next skips the rest of its word", BOOK, "u64 word = bits[w] & ~u64{0} << (r % 64);", "u64 word = r % 64 ? 0 : bits[w];", LADDER, "CHECK"),
-    ("sub-penny price in a cent slot", BOOK, "return tick <= kMaxTick ? key_of(s, tick) - anchor : W;", "return key_of(s, px / kTick) - anchor;", DIFF, "delta"),
+    ("sub-penny price in a cent slot", BOOK, "return tick * kTick == px ? key_of(s, tick) - anchor : W;", "return key_of(s, tick) - anchor;", DIFF, "delta"),
     ("best ignores the overflow", BOOK, "if (h.overflow_leads(s, r)) return h.overflow.entries().back().lvl;", "", DIFF, "top of book"),
     ("recenter forgets the old window", BOOK, "      overflow.merge(n, ", "      n = 0;\n      overflow.merge(n, ", DIFF, "top of book"),
     ("recenter keeps old slots", BOOK, "std::exchange(slot[r], 0u)", "slot[r]", DIFF, "walk: structure"),
