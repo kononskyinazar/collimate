@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Plant one bug at a time in the headers and check that the named test catches it (SPEC §6.7).
+
+usage: mutants.py [--cxx COMPILER] [NAME-FILTER ...]
+
+Each row names the test and the text its failure output must contain. For
+diff_test, a text that does not start with "walk" means that the per-update
+comparison found the bug, before the full walk after that update.
+"""
+import argparse
+import concurrent.futures as cf
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BOOK, VERIFY = "fast_book.hpp", "verify.hpp"
+DIFF, LADDER, INDEX, FAST, ALLOC = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test"
+
+PLACE_PREV = "while (prev && orders_[prev].ref > ref) [[unlikely]] prev = orders_[prev].prev;"
+REPLACED = "if (!place(i, loc, new_ref, s, qty, px)) [[unlikely]] return false;"
+MOVE_TO_HEAD = """
+    if (Order& o = orders_[i]; o.prev) {
+      Level& L = levels_[o.lvl];
+      orders_[o.prev].next = o.next;
+      (o.next ? orders_[o.next].prev : L.tail) = o.prev;
+      o.prev = 0;
+      o.next = L.head;
+      orders_[L.head].prev = i;
+      L.head = i;
+    }"""
+
+# name, file, old text, new text, test, expected output
+MUTANTS = [
+    # queue
+    ("replace keeps the queue head", BOOK, REPLACED, REPLACED + MOVE_TO_HEAD, DIFF, "level"),
+    ("insert in arrival order", BOOK, PLACE_PREV, "", DIFF, "level"),
+    ("unlink skips prev.next", BOOK, "(o.prev ? orders_[o.prev].next : L.head) = o.next;", "if (!o.prev) L.head = o.next;", DIFF, "queue links"),
+    ("unlink skips next.prev", BOOK, "(o.next ? orders_[o.next].prev : L.tail) = o.prev;", "if (!o.next) L.tail = o.prev;", DIFF, "level"),
+    ("unlink writes prev.prev", BOOK, "(o.prev ? orders_[o.prev].next : L.head) = o.next;", "(o.prev ? orders_[o.prev].prev : L.head) = o.next;", DIFF, "queue links"),
+    ("insert skips next.prev", BOOK, "(next ? orders_[next].prev : L.tail) = i;", "if (!next) L.tail = i;", DIFF, "queue links"),
+    # quantities, prices, fills
+    ("unlink keeps the level quantity", BOOK, "    L.qty -= o.qty;\n", "", DIFF, "top of book"),
+    ("reduce keeps the level quantity", BOOK, "    L.qty -= n;\n", "", DIFF, "top of book"),
+    ("C moves the resting price", BOOK, "sink_.on_fill({ref, match, n, px, loc, o.side, printable});", "sink_.on_fill({ref, match, n, px, loc, o.side, printable}); levels_[o.lvl].price = px;", DIFF, "delta"),
+    ("C fills at the resting price", BOOK, "sink_.on_fill({ref, match, n, px, loc, o.side, printable});", "sink_.on_fill({ref, match, n, levels_[o.lvl].price, loc, o.side, printable});", DIFF, "fill"),
+    ("share check is off by one", BOOK, "(n - 1u < o.qty)", "(n <= o.qty)", FAST, "!apply(book, e)"),
+    ("level total overflows silently", BOOK, "if (L.qty + qty < qty) [[unlikely]] return false;", "", FAST, "!apply(book, e)"),
+    ("ownership check dropped", BOOK, "return (o.loc == loc) & ", "return (loc == loc) & ", FAST, "!apply(book, e)"),
+    # pools
+    ("delete leaks the order slot", BOOK, "    orders_.free(i);\n", "", DIFF, "walk: structure"),
+    ("empty level leaks", BOOK, "    levels_.free(lvl);\n", "", DIFF, "walk: structure"),
+    ("empty level stays in the ladder", BOOK, "    ladders_[loc].erase(s, levels_[lvl].price);\n", "", DIFF, "top of book"),
+    ("pool overruns its capacity", BOOK, "if (bump_ == v_.size()) [[unlikely]] out_of_capacity(what);", "", FAST, "aborts"),
+    # reference index
+    ("backward shift is off by one", BOOK, "& mask_) < ((j - hole) & mask_)) continue;", "& mask_) <= ((j - hole) & mask_)) continue;", INDEX, "CHECK"),
+    ("backward shift never happens", BOOK, "      t_[hole] = t_[j];\n      hole = j;\n", "", INDEX, "CHECK"),
+    ("only 32 reference bits compared", BOOK, "t_[i].tag == u32(ref) && pool[t_[i].idx].ref == ref", "t_[i].tag == u32(ref)", INDEX, "CHECK"),
+    ("ring drops the evicted order", BOOK, "(pool[slot].ref == ref || !spill_.insert(pool[slot].ref, slot, pool))", "pool[slot].ref == ref", INDEX, "CHECK"),
+    # sorted side
+    ("sorted scan is off by one", BOOK, "i[-1].key < key) --i;", "i[-1].key <= key) --i;", LADDER, "CHECK"),
+    ("sorted side overruns its capacity", BOOK, "if (v_.size() == v_.capacity()) [[unlikely]] out_of_capacity(\"price ladder\");", "", FAST, "aborts"),
+    ("merge overruns its capacity", BOOK, "if (to > v_.capacity()) [[unlikely]] out_of_capacity(\"price ladder\");", "", FAST, "aborts"),
+    ("merge allocates", BOOK, "    v_.resize(to);", "    std::vector<Entry> grown;\n    grown.reserve(v_.capacity());\n    grown = v_;\n    grown.resize(to);\n    v_.swap(grown);", ALLOC, "CHECK"),
+    # dense ladder
+    ("clear keeps the slot", BOOK, "      slot[r] = 0;\n", "", DIFF, "walk: structure"),
+    ("clear keeps the bit", BOOK, "if (!(bits[r / 64] &= ~(u64{1} << (r % 64))))", "if (!(bits[r / 64] & ~(u64{1} << (r % 64))))", DIFF, "walk: structure"),
+    ("clear keeps the summary bit", BOOK, "summary &= ~(u64{1} << (r / 64));", "(void)0;", LADDER, "CHECK"),
+    ("set forgets the summary bit", BOOK, "      summary |= u64{1} << (r / 64);\n", "", LADDER, "CHECK"),
+    ("next skips the rest of its word", BOOK, "u64 word = bits[w] & ~u64{0} << (r % 64);", "u64 word = r % 64 ? 0 : bits[w];", LADDER, "CHECK"),
+    ("sub-penny price in a cent slot", BOOK, "return tick * kTick == px ? key_of(s, tick) - anchor : W;", "return key_of(s, tick) - anchor;", DIFF, "delta"),
+    ("best ignores the overflow", BOOK, "if (h.overflow_leads(s, r)) return h.overflow.entries().back().lvl;", "", DIFF, "top of book"),
+    ("recenter forgets the old window", BOOK, "      overflow.merge(n, ", "      n = 0;\n      overflow.merge(n, ", DIFF, "top of book"),
+    ("recenter keeps old slots", BOOK, "std::exchange(slot[r], 0u)", "slot[r]", DIFF, "walk: structure"),
+    ("recenter keeps old bits", BOOK, "      bits = {};\n", "", DIFF, "top of book"),
+    ("moved levels stay in the overflow", BOOK, "        return r < W;\n      });", "        return false;\n      });", LADDER, "CHECK"),
+    ("sub-penny best moves the window", BOOK, " && key_of(s, h.overflow.entries().back().key) % kTick == 0", "", LADDER, "recenters"),
+    # the checker
+    ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "CHECK"),
+    ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "CHECK"),
+    ("step ignores the top", VERIFY, 'if (b.top(e.loc, s) != v0_.top(e.loc, s)) return "top of book";', "(void)s;", DIFF, "CHECK"),
+    ("step ignores levels", VERIFY, 'if (b.level(e.loc, at.side, px) != v0_.level(e.loc, at.side, px)) return "level";', "(void)px;", DIFF, "CHECK"),
+    ("step ignores links", VERIFY, 'if (b.links(ref) != v0_.links(ref)) return "queue links";', "(void)ref;", DIFF, "CHECK"),
+    ("step skips the walk for order 0", VERIFY, "return same && (!v0_.live(0) || walk());", "return same;", DIFF, "CHECK"),
+    ("walk skips the structure", VERIFY, 'if (!b.consistent()) return "walk: structure";', "", DIFF, "CHECK"),
+    ("walk accepts missing rows", VERIFY, "if (!same || i != rows_.size())", "if (!same)", DIFF, "CHECK"),
+    ("walk skips the digest", VERIFY, 'return b.sink().digest.value() == digest ? nullptr : "walk: digest";', "(void)digest; return nullptr;", DIFF, "CHECK"),
+]
+
+
+def run_test(cxx, work, test, header=None, text=None):
+    """Returns (built, exit code, output) of one test, with one header replaced."""
+    work.mkdir()
+    include = work / "include" / "collimate"
+    shutil.copytree(ROOT / "include" / "collimate", include)
+    if header:
+        (include / header).write_text(text)
+    exe = work / test
+    build = subprocess.run(
+        [*cxx, "-std=c++23", "-O1", "-w", f"-I{include.parent}", str(ROOT / "tests" / f"{test}.cpp"), "-o", str(exe)],
+        capture_output=True, text=True)
+    if build.returncode:
+        return False, build.returncode, build.stderr
+    try:
+        ran = subprocess.run([str(exe)], capture_output=True, text=True, errors="replace", timeout=120)
+    except subprocess.TimeoutExpired:
+        return True, None, "timeout"
+    return True, ran.returncode, ran.stdout + ran.stderr
+
+
+def main():
+    args = argparse.ArgumentParser()
+    args.add_argument("--cxx", default=os.environ.get("CXX", "c++"))
+    args.add_argument("filters", nargs="*")
+    args = args.parse_args()
+    cxx = args.cxx.split()
+    chosen = [m for m in MUTANTS if not args.filters or any(f in m[0] for f in args.filters)]
+    if not chosen:
+        sys.exit("no mutant matches")
+
+    failures = 0
+    with tempfile.TemporaryDirectory(prefix="collimate-mutants-") as tmp, \
+            cf.ThreadPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+        tmp = pathlib.Path(tmp)
+        tests = sorted({m[4] for m in chosen})
+        for test, (built, code, out) in zip(tests, pool.map(lambda t: run_test(cxx, tmp / t, t), tests)):
+            if not built or code != 0:
+                sys.exit(f"{test} fails without a planted bug:\n{out[-2000:]}")
+
+        def check(job):
+            i, (_, header, old, new, test, want) = job
+            source = (ROOT / "include" / "collimate" / header).read_text()
+            if source.count(old) != 1:
+                return f"STALE: the old text occurs {source.count(old)} times"
+            built, code, out = run_test(cxx, tmp / f"m{i}", test, header, source.replace(old, new))
+            first = (out.strip().splitlines() or [""])[0][:150]
+            if not built:
+                return f"DOES NOT BUILD: {out[:600]}"
+            if code == 0:
+                return "MISSED"
+            return None if want in out else f"WRONG REASON: exit {code}, wanted {want!r}, got {first!r}"
+
+        for (name, *_, test, want), problem in zip(chosen, pool.map(check, enumerate(chosen))):
+            failures += problem is not None
+            print(f"{'FAIL' if problem else 'ok  '} {name} [{test}: {want}]{' ' + problem if problem else ''}", flush=True)
+    print(f"{len(chosen) - failures} of {len(chosen)} planted bugs caught")
+    sys.exit(failures != 0)
+
+
+if __name__ == "__main__":
+    main()

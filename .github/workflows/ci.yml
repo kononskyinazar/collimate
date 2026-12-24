@@ -17,6 +17,7 @@ jobs:
       - run: cmake --preset release -DCMAKE_CXX_COMPILER=g++-14
       - run: cmake --build --preset release
       - run: ctest --preset release
+      - run: python3 scripts/mutants.py --cxx g++-14
 
   clang-sanitize:
     runs-on: ubuntu-24.04
