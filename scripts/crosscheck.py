@@ -56,7 +56,9 @@ def same(name, ours, theirs):
     while True:
         x, y = a.stdout.read(1 << 22), b.stdout.read(1 << 22)
         if x != y:
-            a.kill(), b.kill()
+            for p in (a, b):
+                p.kill()
+                p.wait()
             at = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
             start = x.rfind(b"\n", 0, at) + 1
             print(f"FAIL {name}: first difference after {rows + x.count(nl, 0, at)} equal rows\n"

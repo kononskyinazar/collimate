@@ -50,15 +50,14 @@ std::size_t replay(Book book, const std::vector<Event>& trace) {
 }  // namespace
 
 int main() {
-  constexpr Caps caps = kTraceCaps;
   const auto trace = make_trace(11, 50'000);
   // Controls. Plain and over-aligned allocations are both counted.
-  CHECK(replay(V1Book<>(caps), trace) > 0);
+  CHECK(replay(V1Book<>(kTraceCaps), trace) > 0);
   // A direct call, because the compiler may remove a new-expression.
   constexpr std::align_val_t align{alignof(Order)};
   CHECK_EQ(count_allocations([&] { ::operator delete(::operator new(sizeof(Order), align), align); }), 1u);
 
-  CHECK_EQ(replay(V2Book<>(caps), trace), 0u);
-  CHECK_EQ(replay(V2bBook<>(caps, RingRefIndex(caps.orders, 6)), trace), 0u);
-  CHECK_EQ(replay(V3Book<NullSink, 64>(caps, RingRefIndex(caps.orders, 6)), trace), 0u);
+  CHECK_EQ(replay(V2Book<>(kTraceCaps), trace), 0u);
+  CHECK_EQ(replay(V2bBook<>(kTraceCaps, RingRefIndex(kTraceCaps.orders, 6)), trace), 0u);
+  CHECK_EQ(replay(V3Book<NullSink, 64>(kTraceCaps, RingRefIndex(kTraceCaps.orders, 6)), trace), 0u);
 }

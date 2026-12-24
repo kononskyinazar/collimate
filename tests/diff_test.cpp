@@ -12,7 +12,6 @@ using namespace fixture;
 
 namespace {
 
-constexpr Caps kCaps = kTraceCaps;
 constexpr int kRingBits = 6;
 
 // Forgets an order when a newer one takes its ring slot.
@@ -87,7 +86,7 @@ struct BadRows : Honest {
 struct BadReplace : Honest {
   enum Fault { Old, New, Removed, Next, Ask, Reject, Row } fault;
   bool changed = false;
-  BadReplace(Fault f) : Honest(kCaps), fault(f) {}
+  BadReplace(Fault f) : Honest(kTraceCaps), fault(f) {}
   bool replace(u16 loc, u64 ref, u64 fresh, u32 qty, u32 px) {
     changed = Base::replace(loc, ref, fresh, qty, px);
     return changed && fault != Reject;
@@ -114,7 +113,7 @@ struct BadReplace : Honest {
 };
 
 void replace_reports(BadReplace::Fault fault, std::string_view what) {
-  Lockstep run(kTraceLocates, Honest(kCaps), BadReplace(fault));
+  Lockstep run(kTraceLocates, Honest(kTraceCaps), BadReplace(fault));
   CHECK(run.step({10, 0, 5, 500, 1, 'A', u8(Side::Ask)}));
   CHECK(run.step({20, 0, 5, 500, 1, 'A', u8(Side::Ask)}));
   CHECK(run.step({10, 30, 5, 600, 1, 'U', 0}) == (fault == BadReplace::Row));
@@ -124,7 +123,7 @@ void replace_reports(BadReplace::Fault fault, std::string_view what) {
 
 template <class Book>
 void reports(std::string_view what) {
-  Lockstep run(kTraceLocates, Book(kCaps));
+  Lockstep run(kTraceLocates, Book(kTraceCaps));
   const bool same = run.step({10, 0, 50, 500, 1, 'A', u8(Side::Bid)}) && run.step({10, 1, 10, 500, 1, 'C', 1}) &&
                     run.step({0, 0, 5, 600, 1, 'A', u8(Side::Bid)}) && run.walk();
   if (same != what.empty() || (!same && run.mismatch()->what != what))
@@ -156,9 +155,9 @@ int main(int argc, char** argv) {
   const std::size_t updates = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 20'000;
   const u64 seeds = argc > 2 ? std::strtoull(argv[2], nullptr, 10) : 3;
   for (u64 seed = 1; seed <= seeds; ++seed) {
-    Lockstep run(kTraceLocates, V1Book<AuditSink>(kCaps), V2Book<AuditSink>(kCaps),
-                 V2bBook<AuditSink>(kCaps, RingRefIndex(kCaps.orders, kRingBits)),
-                 V3Book<AuditSink, 64>(kCaps, RingRefIndex(kCaps.orders, kRingBits)));
+    Lockstep run(kTraceLocates, V1Book<AuditSink>(kTraceCaps), V2Book<AuditSink>(kTraceCaps),
+                 V2bBook<AuditSink>(kTraceCaps, RingRefIndex(kTraceCaps.orders, kRingBits)),
+                 V3Book<AuditSink, 64>(kTraceCaps, RingRefIndex(kTraceCaps.orders, kRingBits)));
     for (const Event& e : make_trace(seed, updates)) {
       const bool same = run.step(e) && run.walk();
       if (const auto& m = run.mismatch()) std::fprintf(stderr, "seed %llu, book %zu: %s\n", (unsigned long long)seed, m->book, m->what);
@@ -184,10 +183,10 @@ int main(int argc, char** argv) {
   replace_reports(BadReplace::Reject, "rejected an update that v0 accepted");
   replace_reports(BadReplace::Row, "walk: queue rows");
   // A live order 0 makes step() walk.
-  Lockstep zero(kTraceLocates, BadStructure(kCaps));
+  Lockstep zero(kTraceLocates, BadStructure(kTraceCaps));
   CHECK(zero.step({1, 0, 5, 500, 1, 'A', 0}) && !zero.step({0, 0, 5, 500, 1, 'A', 0}) && zero.mismatch());
 
-  finds_and_shrinks("leaky ring", 4, [] { return FastBook<LeakyRing, SortedLadder, AuditSink>(kCaps, {}); });
+  finds_and_shrinks("leaky ring", 4, [] { return FastBook<LeakyRing, SortedLadder, AuditSink>(kTraceCaps, {}); });
   finds_and_shrinks("sticky ladder", 2, [] {
     return FastBook<FlatRefIndex, StickyLadder, AuditSink>({256, 60'000, kTraceLocates, 60'000});
   });

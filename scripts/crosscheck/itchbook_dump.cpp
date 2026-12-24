@@ -8,8 +8,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <ranges>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -66,7 +66,7 @@ void snapshot(const itch::BookManager<>& mgr, const std::set<std::string>& symbo
                 const long long price = buy ? level.key : -level.key;
                 const char letter = buy ? 'B' : 'S';
                 std::printf("L\t%llu\t%zu\t%c\t%lld\t%llu\t%u\n", frame, loc, letter, price, U64(level.shares), level.orders);
-                // This tool queues by arrival and NASDAQ by reference (SPEC §5.2), so rank is not compared.
+                // This tool queues by arrival and NASDAQ by reference (SPEC §5.2), so we sort by reference.
                 orders.clear();
                 for (std::uint64_t ref = level.head; ref != itch::kNilRef;) {
                     const itch::Order* o = mgr.orders().find(ref);
@@ -82,13 +82,6 @@ void snapshot(const itch::BookManager<>& mgr, const std::set<std::string>& symbo
         }
         if (levels) std::printf("Z\t%llu\t%zu\t%llu\t%llu\n", frame, loc, levels, live);
     }
-}
-
-std::vector<std::string> split(const char* list) {
-    std::vector<std::string> out;
-    std::stringstream in(list);
-    for (std::string part; std::getline(in, part, ',');) out.push_back(part);
-    return out;
 }
 
 }  // namespace
@@ -107,8 +100,10 @@ int main(int argc, char** argv) {
     if (mode == "messages") {
         limit = std::strtoull(argv[4], nullptr, 10);
     } else {
-        for (const std::string& c : split(argv[3])) cuts.push_back(std::stoull(c));
-        for (const std::string& s : split(argv[4])) symbols.insert(s);
+        for (const auto part : std::views::split(std::string_view(argv[3]), ','))
+            cuts.push_back(std::stoull(std::string(part.begin(), part.end())));
+        for (const auto part : std::views::split(std::string_view(argv[4]), ','))
+            symbols.emplace(part.begin(), part.end());
     }
 
     std::size_t pos = 0, cut = 0;
