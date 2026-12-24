@@ -53,24 +53,28 @@ void rejects_malformed(Make&& make) {
 template <class Work>
 bool aborts(Work&& work) {
   const pid_t pid = fork();
+  CHECK(pid >= 0);
   if (pid == 0) {
-    work();
-    _exit(0);
+    const bool ok = work();
+    _exit(ok ? 0 : 2);
   }
   int status = 0;
-  return waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
+  CHECK(waitpid(pid, &status, 0) == pid);
+  CHECK(WIFSIGNALED(status) || (WIFEXITED(status) && WEXITSTATUS(status) == 0));
+  return WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT;
 }
 
 template <class Book>
-void add_bids(Book book, std::initializer_list<u32> prices) {
+bool add_bids(Book book, std::initializer_list<u32> prices) {
   u64 ref = 0;
-  for (const u32 px : prices) CHECK(book.add(1, ++ref, Side::Bid, 1, px));
+  for (const u32 px : prices) if (!book.add(1, ++ref, Side::Bid, 1, px)) return false;
+  return true;
 }
 bool v2_aborts(const Caps& c, u32 index_orders) {
-  return aborts([&] { add_bids(V2Book<>(c, FlatRefIndex(index_orders)), {1, 2, 3}); });
+  return aborts([&] { return add_bids(V2Book<>(c, FlatRefIndex(index_orders)), {1, 2, 3}); });
 }
 bool v3_aborts(u32 levels_per_side, std::initializer_list<u32> prices) {
-  return aborts([&] { add_bids(V3Book<NullSink, 64>({9, 9, 2, levels_per_side}, RingRefIndex(9, 6)), prices); });
+  return aborts([&] { return add_bids(V3Book<NullSink, 64>({9, 9, 2, levels_per_side}, RingRefIndex(9, 6)), prices); });
 }
 
 }  // namespace
@@ -88,6 +92,13 @@ int main() {
   CHECK(!pool.partitioned({false, true, true, false}));   // slot 2 is live and free
   CHECK(!pool.partitioned({false, false, false, false}));  // slot 1 is neither
 
+  // Exercise capacity before any caller can dereference an out-of-range index.
+  CHECK(aborts([] {
+    Pool<Level, &Level::head> one(1);
+    (void)one.alloc("level");
+    (void)one.alloc("level");
+    return true;
+  }));
   CHECK(!v2_aborts({3, 3, 2, 3}, 4));
   CHECK(v2_aborts({2, 3, 2, 3}, 4));  // orders
   CHECK(v2_aborts({3, 2, 2, 3}, 4));  // levels

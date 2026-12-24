@@ -114,6 +114,7 @@ int main(int argc, char** argv) {
     std::size_t pos = 0, cut = 0;
     for (; rows.frame < limit && bytes.size() - pos >= 13; ++rows.frame) {
         const std::size_t len = std::size_t(std::uint8_t(bytes[pos])) << 8 | std::uint8_t(bytes[pos + 1]);
+        if (len < 11 || len > bytes.size() - pos - 2) return 1;
         const auto frame = bytes.subspan(pos, 2 + len);
         if (mode == "book") {
             for (; cut < cuts.size() && itch::wire::u48(&bytes[pos + 7]) >= cuts[cut]; ++cut) snapshot(mgr, symbols, rows.frame);
@@ -124,5 +125,5 @@ int main(int argc, char** argv) {
         }
         pos += 2 + len;
     }
-    for (; cut < cuts.size(); ++cut) snapshot(mgr, symbols, rows.frame);
+    if (cut != cuts.size() || (rows.frame < limit && pos != bytes.size())) return 1;
 }

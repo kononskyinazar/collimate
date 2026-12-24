@@ -81,4 +81,19 @@ int main() {
   (void)l.find_or_create(Side::Bid, 900'000, make);
   CHECK_EQ(l.recenters(), 2u);
   CHECK(l.best(Side::Bid) == 5 && l.find(Side::Bid, 100'000) == 1 && l.audit(Side::Bid));
+
+  // A high ask should occupy its slot. A duplicate should not recenter again.
+  for (int i = 0; i < 2; ++i) (void)l.find_or_create(Side::Ask, 4'294'967'200u, make);
+  CHECK_EQ(l.recenters(), 3u);
+  (void)l.find_or_create(Side::Ask, 4'294'966'300u, make);  // nine ticks better
+  CHECK_EQ(l.recenters(), 4u);
+
+  // Feed the audits deliberately invalid input.
+  SortedSide sorted;
+  sorted.reserve(2);
+  sorted.merge(2, [] { return SortedSide::Entry{1, 1}; });
+  CHECK(!sorted.audit());
+  DenseLadder<64> broken;
+  (void)broken.find_or_create(Side::Ask, 6300, [] { return 0u; });  // bit 63 without a level
+  CHECK(!broken.audit(Side::Ask));
 }

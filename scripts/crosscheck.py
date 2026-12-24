@@ -51,6 +51,7 @@ def set_up():
 def same(name, ours, theirs):
     """Runs two commands and compares their output while they run."""
     a, b = (subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, bufsize=1 << 22) for cmd in (ours, theirs))
+    nl = b"\n"
     rows = 0
     while True:
         x, y = a.stdout.read(1 << 22), b.stdout.read(1 << 22)
@@ -58,13 +59,14 @@ def same(name, ours, theirs):
             a.kill(), b.kill()
             at = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
             start = x.rfind(b"\n", 0, at) + 1
-            print(f"FAIL {name}: first difference after {rows + x.count(b'\n', 0, at)} equal rows\n"
-                  f"  collimate {x[start:].split(b'\n')[0]!r}\n  other     {y[start:].split(b'\n')[0]!r}", flush=True)
+            print(f"FAIL {name}: first difference after {rows + x.count(nl, 0, at)} equal rows\n"
+                  f"  collimate {x[start:].split(nl)[0]!r}\n  other     {y[start:].split(nl)[0]!r}", flush=True)
             return False
         if not x:
             break
         rows += x.count(b"\n")
-    ok = a.wait() == 0 and b.wait() == 0 and rows > 0
+    codes = a.wait(), b.wait()
+    ok = codes == (0, 0) and rows > 0
     print(f"{'ok  ' if ok else 'FAIL'} {name}: {rows:,} equal rows, exit codes {a.returncode} and {b.returncode}", flush=True)
     return ok
 

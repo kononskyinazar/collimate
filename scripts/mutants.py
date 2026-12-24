@@ -3,14 +3,15 @@
 
 usage: mutants.py [--cxx COMPILER] [NAME-FILTER ...]
 
-Each row names the test and the text its failure output must contain. For
-diff_test, a text that does not start with "walk" means that the per-update
-comparison found the bug, before the full walk after that update.
+Each row names the test and the text its failure output must contain. For book mutations in
+diff_test, a reason without "walk" comes from the per-update comparison.
 """
 import argparse
 import concurrent.futures as cf
 import os
 import pathlib
+import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -76,18 +77,18 @@ MUTANTS = [
     ("recenter forgets the old window", BOOK, "      overflow.merge(n, ", "      n = 0;\n      overflow.merge(n, ", DIFF, "top of book"),
     ("recenter keeps old slots", BOOK, "std::exchange(slot[r], 0u)", "slot[r]", DIFF, "walk: structure"),
     ("recenter keeps old bits", BOOK, "      bits = {};\n", "", DIFF, "top of book"),
-    ("moved levels stay in the overflow", BOOK, "        return r < W;\n      });", "        return false;\n      });", LADDER, "CHECK"),
+    ("moved levels stay in the overflow", BOOK, "        return r < W;\n      });", "        return false;\n      });", LADDER, "ladder.audit(s)"),
     ("sub-penny best moves the window", BOOK, " && key_of(s, h.overflow.entries().back().key) % kTick == 0", "", LADDER, "recenters"),
     # the checker
-    ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "CHECK"),
-    ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "CHECK"),
-    ("step ignores the top", VERIFY, 'if (b.top(e.loc, s) != v0_.top(e.loc, s)) return "top of book";', "(void)s;", DIFF, "CHECK"),
-    ("step ignores levels", VERIFY, 'if (b.level(e.loc, at.side, px) != v0_.level(e.loc, at.side, px)) return "level";', "(void)px;", DIFF, "CHECK"),
-    ("step ignores links", VERIFY, 'if (b.links(ref) != v0_.links(ref)) return "queue links";', "(void)ref;", DIFF, "CHECK"),
-    ("step skips the walk for order 0", VERIFY, "return same && (!v0_.live(0) || walk());", "return same;", DIFF, "CHECK"),
-    ("walk skips the structure", VERIFY, 'if (!b.consistent()) return "walk: structure";', "", DIFF, "CHECK"),
-    ("walk accepts missing rows", VERIFY, "if (!same || i != rows_.size())", "if (!same)", DIFF, "CHECK"),
-    ("walk skips the digest", VERIFY, 'return b.sink().digest.value() == digest ? nullptr : "walk: digest";', "(void)digest; return nullptr;", DIFF, "CHECK"),
+    ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "probe: fill"),
+    ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "probe: delta"),
+    ("step ignores the top", VERIFY, 'if (b.top(e.loc, s) != v0_.top(e.loc, s)) return "top of book";', "(void)s;", DIFF, "probe: top of book"),
+    ("step ignores levels", VERIFY, 'if (b.level(e.loc, at.side, px) != v0_.level(e.loc, at.side, px)) return "level";', "(void)px;", DIFF, "probe: level"),
+    ("step ignores links", VERIFY, 'if (b.links(ref) != v0_.links(ref)) return "queue links";', "(void)ref;", DIFF, "probe: queue links"),
+    ("step skips the walk for order 0", VERIFY, "return same && (!v0_.live(0) || walk());", "return same;", DIFF, "zero.step"),
+    ("walk skips the structure", VERIFY, 'if (!b.consistent()) return "walk: structure";', "", DIFF, "probe: walk: structure"),
+    ("walk accepts missing rows", VERIFY, "if (!same || i != rows_.size())", "if (!same)", DIFF, "probe: walk: queue rows"),
+    ("walk skips the digest", VERIFY, 'return b.sink().digest.value() == digest ? nullptr : "walk: digest";', "(void)digest; return nullptr;", DIFF, "probe: walk: digest"),
 ]
 
 
@@ -141,7 +142,15 @@ def main():
                 return f"DOES NOT BUILD: {out[:600]}"
             if code == 0:
                 return "MISSED"
-            return None if want in out else f"WRONG REASON: exit {code}, wanted {want!r}, got {first!r}"
+            lines = out.splitlines()
+            if want.startswith("probe: "):
+                matched = want in lines
+            elif test == DIFF and want != "zero.step":
+                matched = any(re.fullmatch(r"seed \d+, book \d+: " + re.escape(want), line) for line in lines)
+            else:
+                matched = any(re.search(r":\d+: CHECK(?:_EQ)? failed: ", line) and
+                              (want == "CHECK" or want in line.split(" failed: ", 1)[1]) for line in lines)
+            return None if code == -signal.SIGABRT and matched else f"WRONG REASON: exit {code}, wanted {want!r}, got {first!r}"
 
         for (name, *_, test, want), problem in zip(chosen, pool.map(check, enumerate(chosen))):
             failures += problem is not None

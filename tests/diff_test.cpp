@@ -83,11 +83,52 @@ struct BadRows : Honest {
   void walk(auto&&) const {}
 };
 
+// One observation at a time, on a replace that changes both price and neighbours.
+struct BadReplace : Honest {
+  enum Fault { Old, New, Removed, Next, Ask, Reject, Row } fault;
+  bool changed = false;
+  BadReplace(Fault f) : Honest(kCaps), fault(f) {}
+  bool replace(u16 loc, u64 ref, u64 fresh, u32 qty, u32 px) {
+    changed = Base::replace(loc, ref, fresh, qty, px);
+    return changed && fault != Reject;
+  }
+  LevelView level(u16 loc, Side side, u32 px) const {
+    if (changed && ((fault == Old && px == 500) || (fault == New && px == 600))) return {};
+    return Base::level(loc, side, px);
+  }
+  Links links(u64 ref) const {
+    auto x = Base::links(ref);
+    if (changed && ((fault == Removed && ref == 10) || (fault == Next && ref == 20))) x.live = !x.live;
+    return x;
+  }
+  Top top(u16 loc, Side side) const {
+    if (changed && fault == Ask && side == Side::Ask) return {};
+    return Base::top(loc, side);
+  }
+  void walk(auto&& f) const {
+    Base::walk([&](OrderRow r) {
+      if (changed && fault == Row) ++r.qty;
+      f(r);
+    });
+  }
+};
+
+void replace_reports(BadReplace::Fault fault, std::string_view what) {
+  Lockstep run(kTraceLocates, Honest(kCaps), BadReplace(fault));
+  CHECK(run.step({10, 0, 5, 500, 1, 'A', u8(Side::Ask)}));
+  CHECK(run.step({20, 0, 5, 500, 1, 'A', u8(Side::Ask)}));
+  CHECK(run.step({10, 30, 5, 600, 1, 'U', 0}) == (fault == BadReplace::Row));
+  if (fault == BadReplace::Row) CHECK(!run.walk());
+  CHECK(run.mismatch() && run.mismatch()->book == 1 && run.mismatch()->what == what);
+}
+
 template <class Book>
 void reports(std::string_view what) {
   Lockstep run(kTraceLocates, Book(kCaps));
   const bool same = run.step({10, 0, 50, 500, 1, 'A', u8(Side::Bid)}) && run.step({10, 1, 10, 500, 1, 'C', 1}) &&
                     run.step({0, 0, 5, 600, 1, 'A', u8(Side::Bid)}) && run.walk();
+  if (same != what.empty() || (!same && run.mismatch()->what != what))
+    std::fprintf(stderr, "probe: %.*s\n", int(what.size()), what.data());
   CHECK(same == what.empty());
   CHECK(same || run.mismatch()->what == what);
 }
@@ -126,10 +167,6 @@ int main(int argc, char** argv) {
     CHECK(run.v0().violations().total() == 0 && run.v0().reconciles());
   }
 
-  finds_and_shrinks("leaky ring", 4, [] { return FastBook<LeakyRing, SortedLadder, AuditSink>(kCaps, {}); });
-  finds_and_shrinks("sticky ladder", 2, [] {
-    return FastBook<FlatRefIndex, StickyLadder, AuditSink>({256, 60'000, kTraceLocates, 60'000});
-  });
   reports<Honest>("");
   reports<BadFill>("fill");
   reports<BadDelta>("delta");
@@ -139,7 +176,19 @@ int main(int argc, char** argv) {
   reports<BadStructure>("walk: structure");
   reports<BadRows>("walk: queue rows");
   reports<BadDigest>("walk: digest");
+  replace_reports(BadReplace::Old, "level");
+  replace_reports(BadReplace::New, "level");
+  replace_reports(BadReplace::Removed, "queue links");
+  replace_reports(BadReplace::Next, "queue links");
+  replace_reports(BadReplace::Ask, "top of book");
+  replace_reports(BadReplace::Reject, "rejected an update that v0 accepted");
+  replace_reports(BadReplace::Row, "walk: queue rows");
   // A live order 0 makes step() walk.
   Lockstep zero(kTraceLocates, BadStructure(kCaps));
   CHECK(zero.step({1, 0, 5, 500, 1, 'A', 0}) && !zero.step({0, 0, 5, 500, 1, 'A', 0}) && zero.mismatch());
+
+  finds_and_shrinks("leaky ring", 4, [] { return FastBook<LeakyRing, SortedLadder, AuditSink>(kCaps, {}); });
+  finds_and_shrinks("sticky ladder", 2, [] {
+    return FastBook<FlatRefIndex, StickyLadder, AuditSink>({256, 60'000, kTraceLocates, 60'000});
+  });
 }

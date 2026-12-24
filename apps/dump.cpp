@@ -130,6 +130,9 @@ std::vector<std::string_view> split(std::string_view list) {
 
 int dump_book(Bytes bytes, const std::vector<u64>& cuts, const std::vector<std::string_view>& symbols) {
   Rows out;
+  if (symbols.empty() || cuts.empty()) return 2;
+  auto missing = symbols;
+  if (symbols[0] == "*") missing.clear();
   V3Book<> book(kDayCaps);
   std::vector<char> wanted(kDayCaps.locates, symbols[0] == "*");
   u64 frame = 0;
@@ -170,7 +173,10 @@ int dump_book(Bytes bytes, const std::vector<u64>& cuts, const std::vector<std::
     if constexpr (std::same_as<M, StockDirectory>) {
       std::string_view name = m.stock();
       name = name.substr(0, name.find(' '));
-      if (m.locate() < wanted.size() && std::ranges::find(symbols, name) != symbols.end()) wanted[m.locate()] = true;
+      if (m.locate() < wanted.size() && std::ranges::find(symbols, name) != symbols.end()) {
+        wanted[m.locate()] = true;
+        std::erase(missing, name);
+      }
     }
     return true;
   };
@@ -182,9 +188,10 @@ int dump_book(Bytes bytes, const std::vector<u64>& cuts, const std::vector<std::
     return apply(m);
   });
   const bool stopped = cut == cuts.size();
-  if (r)
-    for (; cut < cuts.size(); ++cut) snapshot();
-  return finish(r, stopped);
+  if (finish(r, stopped)) return 1;
+  if (!stopped) return std::fputs("dump: EOF before requested cut\n", stderr), 1;
+  if (!missing.empty()) return std::fputs("dump: requested symbol missing from directory\n", stderr), 1;
+  return 0;
 }
 
 }  // namespace

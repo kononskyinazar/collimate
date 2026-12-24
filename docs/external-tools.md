@@ -12,7 +12,7 @@
 | `groovg/itch-book` | v3 book of AAPL, SPY, QQQ and TSLA, every 5 minutes from 04:00 to 20:00 | 4,726,551 equal |
 | `groovg/itch-book` | v3 book of all symbols, every 5 minutes from 09:30 to 10:00 | 15,112,933 equal |
 
-A book snapshot lists each price level (quantity and order count), its orders (reference and quantity) and the totals per symbol. The adapter sorts the orders of a level by reference, so queue rank is not compared.
+Only nonempty symbols emit rows. A book snapshot lists each price level (quantity and order count), its orders (reference and quantity) and the totals per symbol. The adapter sorts the orders of a level by reference, so queue rank is not compared.
 
 ## W1 capability test
 
@@ -37,7 +37,7 @@ This part records what two third-party ITCH tools can and cannot produce at pinn
 | Dependency | none | `groovg/fixed-decimal` at `a25e15801e32977df9abbea6a1819eecc9befaa9`, SHA-256 `aedd636c8ba9874f7fdeda5b7e7d08f4a6a38c9cb0cc330153865bfe7202d5fa` (MIT), fetched via CMake `FetchContent` |
 | Repo metadata | created 2025-04-26, 15 stars | created 2026-07-07, 4 stars, single author |
 
-Pin trees rather than tarballs, and vendor the `fixed-decimal` tarball in W3 so offline builds work.
+W3 fetches `fixed-decimal` during configuration and checks its SHA-256. The first setup needs network access.
 
 Environment: Apple M5, macOS (Darwin 25.6.0), Homebrew clang 23.1.8, CMake 4.5.2, Ninja 1.13.2, Python 3.14.7.
 
