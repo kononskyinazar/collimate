@@ -188,6 +188,7 @@ class Sharded {
   // - A worker owns the partition whose bit its fetch_and cleared, so no two workers get the same one.
   // - Only the owner lowers queued, after it applied a chunk. If that leaves 0, its ownership ended with
   //   that same step, and it must not touch the partition again. If not, there is another chunk to apply.
+  // - The router, as an owner, may also set the bit again while chunks remain. That ends its ownership.
   // Both changes to queued are single atomic steps, so a chunk is never left without an owner.
   // Each one is acq_rel: the next owner sees the chunk and the book as the last one left them.
   // - routed_ is set after the last bit. A worker that sees routed_ and then an empty ready_ can

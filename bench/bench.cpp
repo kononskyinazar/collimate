@@ -214,6 +214,8 @@ struct Bench {
         for (std::size_t i = 0; i < c0.size(); ++i) std::printf("\t%s", milli(c1[i] - c0[i], units).c_str());
       std::printf("\n");
       std::fflush(stdout);
+      // Not a bad measurement but a bug, so another trial must not hide it.
+      if (!trial.correct) return std::printf("summary\tFAILED\twrong result\n"), 1;
       if (rejected) continue;
       picos.push_back(ns * 1000 / units);
       for (std::size_t i = 1; i < stamps.size(); ++i) batch_ticks.push_back(u32(stamps[i] - stamps[i - 1]));

@@ -137,6 +137,7 @@ MUTANTS = [
     ("router cuts long frames", SHARDED, "if (size > 48) [[unlikely]] std::memcpy(to + 48, at + 48, kCopy - 48);", "", SHARDS, "CHECK"),
     ("router loses the fourth frame's place", SHARDED, "at = d0 + d + 8;", "at = d0 + d + 8 + (d == 36);", SHARDS, "CHECK"),
     ("router helps and keeps the partition", SHARDED, "    ready_.fetch_or(u64{1} << p, std::memory_order_release);\n    return true;\n", "    return true;\n", SHARDS, "hang"),
+    ("router gives back a partition with no chunk", SHARDED, "fetch_sub(1, std::memory_order_acq_rel) == 1) return true;", "fetch_sub(1, std::memory_order_acq_rel) == 1 && most != 1) return true;", SHARDS, "CHECK"),
     ("router helps with a partition it did not claim", SHARDED, "if (ready == 0 || !(ready_.fetch_and(~bit, std::memory_order_acquire) & bit)) return;", "if (ready == 0) return;", SHARDS, "CHECK"),
     ("router changes a control frame", SHARDED, "      open[p].to = to + size;", "      if (to[2] == std::byte{'S'}) to[6] ^= std::byte{1};\n      open[p].to = to + size;", SHARDS, "!r.mismatch"),
     ("worker decodes half of a chunk twice", SHARDED, "const wire::Result r = scan_ahead(wire::Bytes{c.data.data(), c.size}, s.book, step);", "const wire::Bytes all{c.data.data(), c.size}; wire::Result r = 0; for (int i = 0; i < 2 && r; ++i) if (const auto half = scan_ahead(all.first(all.size() / 2), s.book, step)) r = *r + *half; else r = half;", SHARDS, "!once.mismatch"),

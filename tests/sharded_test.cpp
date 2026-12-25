@@ -158,6 +158,30 @@ int main() {
     }
   }
 
+  // One frame per chunk. While the worker is busy with a long run of locate 1, the router runs out of
+  // chunks and applies all four of locate 0, so it must give that partition up, not hand it back.
+  {
+    std::vector<Event> events;
+    u64 ref = 0;
+    auto pairs = [&](u16 loc, int n) {
+      for (int i = 0; i < n; ++i, ++ref) {
+        events.push_back({ref + 1, 0, 5, 500, loc, 'A', 0});
+        events.push_back({ref + 1, 0, u32(loc == 0 ? 2 : 5), 0, loc, 'X', 0});
+      }
+    };
+    for (int block = 0; block < 20; ++block) pairs(0, 2), pairs(1, 300);
+    const auto uneven = encode(events);
+    Oracle v3 = oracle(kLocates);
+    const auto frames = wire::scan(uneven, wire::book_consumer(v3, rest));
+    CHECK(frames.has_value());
+    Sharded<Small, NoObserver, 64> tight(1, 2, [](u32 p) { return small(kLocates, p, 2); });
+    for (int i = 0; i < 300; ++i) {
+      tight.clear();
+      CHECK(tight.run(uneven) == std::optional(*frames));
+      CHECK_EQ(digest_of(tight), v3.sink().value());
+    }
+  }
+
   // One worker, which looks for work while the router publishes the last chunk of a tiny file.
   Shards<> one(1, 1, [](u32 p) { return small(kLocates, p, 1); });
   for (int i = 0; i < 20'000; ++i) {
