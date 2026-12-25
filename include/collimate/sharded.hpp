@@ -1,7 +1,6 @@
 #pragma once
 // v5: one router and W workers over P partitions. Each partition runs an unmodified v4 book
-// on the symbols that hash to it (SPEC §5.6). Any free worker claims an idle partition that
-// has chunks, preferring its home partitions for L2 affinity.
+// on its share of the symbols (SPEC §5.6). Any free worker claims any partition that has chunks.
 #if defined(__APPLE__)
 #include <pthread.h>
 #endif
@@ -10,7 +9,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <concepts>
 #include <cstddef>
 #include <cstring>
 #include <deque>
@@ -65,8 +63,7 @@ constexpr Caps shard_caps(const Caps& day, u32 shards) noexcept {
   return {share(day.orders), share(day.levels), day.locates, day.levels_per_side};
 }
 
-// Default partition count for W workers: 2x workers so fast cores claim extra partitions
-// while keeping home affinity and bounded ring memory.
+// More partitions than workers, so that fast cores take more of them. Each one adds a reference ring.
 constexpr u32 default_partitions(u32 workers) noexcept {
   return workers <= 1 ? 1u : std::min(64u, workers * 2u);
 }
@@ -287,9 +284,7 @@ class Sharded {
 
   // False if a book rejected an update.
   bool run_worker(u32 wid) noexcept {
-    u64 home = 0;
-    for (u32 p = wid; p < size(); p += workers_) home |= u64{1} << p;
-    u32 from = wid;
+    u32 from = wid;  // the next partition to look at, round robin
     for (u32 idle = 0; !stop_.load(std::memory_order_acquire);) {
       const bool routed = routed_.load(std::memory_order_acquire);  // before ready_
       const u64 ready = ready_.load(std::memory_order_acquire);
@@ -299,8 +294,7 @@ class Sharded {
         else spin_pause();
         continue;
       }
-      const u64 pick = ready & home ? ready & home : ready;
-      const u32 p = (from + u32(std::countr_zero(std::rotr(pick, int(from))))) % 64;
+      const u32 p = (from + u32(std::countr_zero(std::rotr(ready, int(from))))) % 64;
       from = (p + 1) % 64;
       const u64 bit = u64{1} << p;
       if (!(ready_.fetch_and(~bit, std::memory_order_acquire) & bit)) continue;  // another worker has it

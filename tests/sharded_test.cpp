@@ -98,6 +98,8 @@ int main() {
   for (std::size_t n = 0; n <= tiny.size(); ++n)
     (void)same_verdict({tiny.begin(), tiny.begin() + std::ptrdiff_t(n)});  // a copy, so ASan sees its end
 
+  const u64 tiny_digest = digest_of(v5);
+
   std::mt19937_64 rng(6);
   std::size_t rejected = 0;
   for (int i = 0; i < 500; ++i) {
@@ -109,7 +111,7 @@ int main() {
 
   // Fewer workers than partitions, so partitions move between workers.
   const auto wide = encode(make_trace(2, 120'000, kManyLocates));
-  for (const auto [workers, parts] : {std::pair{2u, 6u}, {3u, 12u}, {4u, 16u}}) {
+  for (const auto& [workers, parts] : {std::pair{2u, 6u}, {3u, 12u}, {4u, 16u}}) {
     Shards<FrameCheck> many(workers, parts, [=](u32 p) { return small(kManyLocates, p, parts); });
     const auto whole = verify_sharded(wide, kManyLocates, many, ~u64{0});
     check_verified(whole);
@@ -132,12 +134,20 @@ int main() {
   auto rest = [](const auto&) { return true; };
   const auto want = scan_ahead(short_day, v4, wire::book_consumer(v4, rest));
   CHECK(want.has_value());
-  for (const auto [workers, parts] : {std::pair{4u, 4u}, {4u, 16u}, {16u, 32u}}) {
+  for (const auto& [workers, parts] : {std::pair{4u, 4u}, {4u, 16u}, {16u, 32u}}) {
     Sharded<Small, NoObserver, 256> busy(workers, parts, [=](u32 p) { return small(kManyLocates, p, parts); });
     for (int i = 0; i < 1'500; ++i) {
       busy.clear();
       CHECK(busy.run(short_day) == std::optional(*want));
       CHECK_EQ(digest_of(busy), v4.sink().value());
     }
+  }
+
+  // One worker, which looks for work while the router publishes the last chunk of a tiny file.
+  Shards<> one(1, 1, [](u32 p) { return small(kLocates, p, 1); });
+  for (int i = 0; i < 20'000; ++i) {
+    one.clear();
+    CHECK(one.run(tiny).has_value());
+    CHECK_EQ(digest_of(one), tiny_digest);
   }
 }
