@@ -18,72 +18,87 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BOOK, VERIFY, AHEAD, MEASURE, SHARDED = "fast_book.hpp", "verify.hpp", "lookahead.hpp", "measure.hpp", "sharded.hpp"
+BOOK, WIRE, VERIFY, AHEAD, MEASURE, SHARDED = "fast_book.hpp", "wire.hpp", "verify.hpp", "lookahead.hpp", "measure.hpp", "sharded.hpp"
 DIFF, LADDER, INDEX, FAST, ALLOC, LOOK, TRIAL, SHARDS = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test", "lookahead_test", "measure_test", "sharded_test"
 
-PLACE_PREV = "while (prev && orders_[prev].ref > ref) [[unlikely]] prev = orders_[prev].prev;"
-REPLACED = "if (!place(i, loc, new_ref, s, qty, px)) [[unlikely]] return false;"
-MOVE_TO_HEAD = """
-    if (Order& o = orders_[i]; o.prev) {
-      Level& L = levels_[o.lvl];
-      orders_[o.prev].next = o.next;
-      (o.next ? orders_[o.next].prev : L.tail) = o.prev;
-      o.prev = 0;
-      o.next = L.head;
+REPLACED = "    return place(i, loc, new_ref, o.side, qty, px);\n"
+MOVE_TO_HEAD = """    if (!place(i, loc, new_ref, o.side, qty, px)) return false;
+    if (Order& n = orders_[i]; n.prev) {
+      Level& L = levels_[n.lvl];
+      orders_[n.prev].next = n.next;
+      (n.next ? orders_[n.next].prev : L.tail) = n.prev;
+      n.prev = 0;
+      n.next = L.head;
       orders_[L.head].prev = i;
       L.head = i;
-    }"""
+    }
+    return true;
+"""
 
 # name, file, old text, new text, test, expected output
 MUTANTS = [
     # queue
-    ("replace keeps the queue head", BOOK, REPLACED, REPLACED + MOVE_TO_HEAD, DIFF, "level"),
-    ("insert in arrival order", BOOK, PLACE_PREV, "", DIFF, "level"),
+    ("replace keeps the queue head", BOOK, REPLACED, MOVE_TO_HEAD, DIFF, "level"),
+    ("insert in arrival order", BOOK, "if (orders_[prev].ref <= ref) [[likely]] {", "if (true) {", DIFF, "level"),
+    ("append skips prev.next", BOOK, "*before[prev != 0] = i;", "if (!prev) L.head = i;", DIFF, "queue links"),
+    ("new level has no head", BOOK, "*before[prev != 0] = i;", "if (prev) orders_[prev].next = i;", DIFF, "level"),
     ("unlink skips prev.next", BOOK, "*before[o.prev != 0] = o.next;", "if (!o.prev) L.head = o.next;", DIFF, "queue links"),
     ("unlink skips next.prev", BOOK, "*after[o.next != 0] = o.prev;", "if (!o.next) L.tail = o.prev;", DIFF, "level"),
     ("unlink writes prev.prev", BOOK, "*before[o.prev != 0] = o.next;", "(o.prev ? orders_[o.prev].prev : L.head) = o.next;", DIFF, "queue links"),
     ("insert skips next.prev", BOOK, "(next ? orders_[next].prev : L.tail) = i;", "if (!next) L.tail = i;", DIFF, "queue links"),
     # quantities, prices, fills
-    ("unlink keeps the level quantity", BOOK, "    L.qty -= o.qty;\n", "", DIFF, "top of book"),
+    ("unlink keeps the level quantity", BOOK, "    L.qty -= o.qty;\n    if ((o.prev | o.next) == 0) {", "    if ((o.prev | o.next) == 0) {\n      L.qty = 0;", DIFF, "level"),
+    ("free level keeps its quantity", BOOK, "    L.qty -= o.qty;\n", "    if (o.prev | o.next) L.qty -= o.qty;\n", DIFF, "walk: structure"),
+    ("level keeps an old price", BOOK, "    L.price = px;\n", "    if (!L.price) L.price = px;\n", DIFF, "top of book"),
     ("reduce keeps the level quantity", BOOK, "    L.qty -= n;\n", "", DIFF, "top of book"),
-    ("C moves the resting price", BOOK, "sink_.on_fill({ref, match, n, px, loc, o.side, printable});", "sink_.on_fill({ref, match, n, px, loc, o.side, printable}); levels_[o.lvl].price = px;", DIFF, "delta"),
-    ("C fills at the resting price", BOOK, "sink_.on_fill({ref, match, n, px, loc, o.side, printable});", "sink_.on_fill({ref, match, n, levels_[o.lvl].price, loc, o.side, printable});", DIFF, "fill"),
+    ("C moves the resting price", BOOK, "sink_.on_fill({ref, match, n, px, loc, o.side, printable});", "sink_.on_fill({ref, match, n, px, loc, o.side, printable}); levels_[o.lvl].price = px;", DIFF, "top of book"),
+    ("C fills at the resting price", BOOK, "sink_.on_fill({ref, match, n, px, loc, o.side, printable});", "sink_.on_fill({ref, match, n, o.price, loc, o.side, printable});", DIFF, "fill"),
     ("share check is off by one", BOOK, "(n - 1u < o.qty)", "(n <= o.qty)", FAST, "!apply(book, e)"),
     ("level total overflows silently", BOOK, "if (L.qty + qty < qty) [[unlikely]] return false;", "", FAST, "!apply(book, e)"),
     ("ownership check dropped", BOOK, "return (o.loc == loc) & ", "return (loc == loc) & ", FAST, "!apply(book, e)"),
     # pools
-    ("delete leaks the order slot", BOOK, "    orders_.free(i);\n", "", DIFF, "walk: structure"),
-    ("empty level leaks", BOOK, "    levels_.free(lvl);\n", "", DIFF, "walk: structure"),
-    ("empty level stays in the ladder", BOOK, "    ladders_[loc].erase(s, levels_[lvl].price);\n", "", DIFF, "top of book"),
-    ("pool overruns its capacity", BOOK, "if (bump_ == v_.size()) [[unlikely]] out_of_capacity(what);", "", FAST, "aborts"),
+    ("delete leaks the order slot", BOOK, "    orders_.free(i);\n    remove_order(o);\n", "    remove_order(o);\n", DIFF, "walk: structure"),
+    ("full fill leaks the order slot", BOOK, "      orders_.free(i);\n      remove_order(copy);\n", "      remove_order(copy);\n", DIFF, "walk: structure"),
+    ("empty level leaks", BOOK, "      levels_.free(o.lvl);\n", "", DIFF, "walk: structure"),
+    ("empty level stays in the ladder", BOOK, "      ladder(o.loc).erase(o.side, o.price);\n", "", DIFF, "top of book"),
+    ("pool overruns its capacity", BOOK, "if (used && bump_ == v_.size()) [[unlikely]] out_of_capacity(what);", "", FAST, "aborts"),
+    ("full pool aborts when it is not needed", BOOK, "if (used && bump_ == v_.size())", "if (bump_ == v_.size())", FAST, "aborts"),
+    ("peeked level is always taken", BOOK, "free_ = used ? next : free_;", "free_ = next;", DIFF, "walk: structure"),
     # reference index
     ("backward shift is off by one", BOOK, "& mask_) < ((j - hole) & mask_)) continue;", "& mask_) <= ((j - hole) & mask_)) continue;", INDEX, "CHECK"),
     ("backward shift never happens", BOOK, "      t_[hole] = t_[j];\n      hole = j;\n", "", INDEX, "CHECK"),
     ("only 32 reference bits compared", BOOK, "t_[i].tag == u32(ref) && pool[t_[i].idx].ref == ref", "t_[i].tag == u32(ref)", INDEX, "CHECK"),
     ("ring drops the evicted order", BOOK, "(pool[slot].ref == ref || !spill_.insert(pool[slot].ref, slot, pool))", "pool[slot].ref == ref", INDEX, "CHECK"),
     # sorted side
-    ("sorted scan is off by one", BOOK, "i[-1].key < key) --i;", "i[-1].key <= key) --i;", LADDER, "CHECK"),
+    ("sorted scan is off by one", BOOK, "base[n - 1].key >= key)", "base[n - 1].key > key)", LADDER, "CHECK"),
+    ("search by halves is off by one", BOOK, "base[lo + half - 1].key >= key", "base[lo].key >= key", LADDER, "CHECK"),
     ("sorted side overruns its capacity", BOOK, "if (v_.size() == v_.capacity()) [[unlikely]] out_of_capacity(\"price ladder\");", "", FAST, "aborts"),
     ("merge overruns its capacity", BOOK, "if (to > v_.capacity()) [[unlikely]] out_of_capacity(\"price ladder\");", "", FAST, "aborts"),
     ("merge allocates", BOOK, "    v_.resize(to);", "    std::vector<Entry> grown;\n    grown.reserve(v_.capacity());\n    grown = v_;\n    grown.resize(to);\n    v_.swap(grown);", ALLOC, "CHECK"),
     # dense ladder
     ("clear keeps the slot", BOOK, "      slot[r] = 0;\n", "", DIFF, "walk: structure"),
-    ("clear keeps the bit", BOOK, "if (!(bits[r / 64] &= ~(u64{1} << (r % 64))))", "if (!(bits[r / 64] & ~(u64{1} << (r % 64))))", DIFF, "walk: structure"),
-    ("clear keeps the summary bit", BOOK, "summary &= ~(u64{1} << (r / 64));", "(void)0;", LADDER, "CHECK"),
+    ("clear keeps the bit", BOOK, "const u64 w = bits[r / 64] &= ~(u64{1} << (r % 64));", "const u64 w = bits[r / 64] & ~(u64{1} << (r % 64));", DIFF, "walk: structure"),
+    ("clear keeps the summary bit", BOOK, "      summary &= ~(u64{w == 0} << (r / 64));\n", "      (void)w;\n", LADDER, "CHECK"),
     ("set forgets the summary bit", BOOK, "      summary |= u64{1} << (r / 64);\n", "", LADDER, "CHECK"),
     ("next skips the rest of its word", BOOK, "u64 word = bits[w] & ~u64{0} << (r % 64);", "u64 word = r % 64 ? 0 : bits[w];", LADDER, "CHECK"),
-    ("sub-penny price in a cent slot", BOOK, "return tick * kTick == px ? key_of(s, tick) - anchor : W;", "return key_of(s, tick) - anchor;", DIFF, "delta"),
+    ("sub-penny price in a cent slot", BOOK, "      const u32 tick = std::rotr(px, 2) * kInv25;\n", "      const u32 tick = px / kTick;\n", DIFF, "top of book"),
     ("best ignores the overflow", BOOK, "if (h.overflow_leads(s, r)) return h.overflow.entries().back().lvl;", "", DIFF, "top of book"),
-    ("recenter forgets the old window", BOOK, "      overflow.merge(n, ", "      n = 0;\n      overflow.merge(n, ", DIFF, "top of book"),
+    ("recenter forgets the old window", BOOK, "      overflow.merge(n, ", "      n = 0;\n      overflow.merge(n, ", DIFF, "walk: structure"),
     ("recenter keeps old slots", BOOK, "std::exchange(slot[r], 0u)", "slot[r]", DIFF, "walk: structure"),
     ("recenter keeps old bits", BOOK, "      bits = {};\n", "", DIFF, "top of book"),
     ("moved levels stay in the overflow", BOOK, "        return r < W;\n      });", "        return false;\n      });", LADDER, "ladder.audit(s)"),
     ("sub-penny best moves the window", BOOK, " && key_of(s, h.overflow.entries().back().key) % kTick == 0", "", LADDER, "recenters"),
     # lookahead and reuse
-    ("cursor misses the length prefix", AHEAD, "at_ += 2u + ", "at_ += ", LOOK, "hints."),
-    ("cursor reads the wrong reference bytes", AHEAD, "kRefAt = 2 + 11;", "kRefAt = 2 + 10;", LOOK, "hints."),
-    ("cursor starts one frame early", AHEAD, "while (frames_ < 2 * distance) read();", "while (frames_ < 2 * distance + 1) read();", LOOK, "hints."),
-    ("order hint comes too early", AHEAD, "frames_ - 1 - distance_", "frames_ - 1", LOOK, "hints."),
+    ("group frame misses the length prefix", AHEAD, "cur += 2 + ", "cur += ", LOOK, "CHECK"),
+    ("group applies frames in reverse", AHEAD, "i = kGroup, rest = Code; i--; rest /= kKinds) k[i]", "i = 0, rest = Code; i < kGroup; ++i, rest /= kKinds) k[i]", LOOK, "CHECK"),
+    ("group skips the length check", WIRE, "detail::load_be<u16>(f) != M::length || ", "", LOOK, "CHECK"),
+    ("group skips the side check", WIRE, "|| !detail::side_ok<M>(p) ||", "||", LOOK, "CHECK"),
+    ("rejected frame is applied twice", AHEAD, "if (last == wire::Step::rejected) return", "if (false) return", LOOK, "CHECK"),
+    ("fault names the wrong frame", AHEAD, "scan_from(bytes, group[n], first + n", "scan_from(bytes, group[n], first", LOOK, "CHECK"),
+    ("last groups are dropped", AHEAD, "(more = more && read()) || head != tail", "(more = more && read())", LOOK, "CHECK"),
+    ("hint reads the wrong reference bytes", AHEAD, "load_be<u64>(f + 2 + 11)", "load_be<u64>(f + 2 + 10)", LOOK, "CHECK"),
+    ("index hint comes late", AHEAD, "at(i + 2 * distance)", "at(i + 2 * distance - (distance > 0))", LOOK, "CHECK"),
+    ("order hint comes too early", AHEAD, "at(i + distance)", "at(i + distance + (distance > 0))", LOOK, "CHECK"),
     ("cleared pool keeps its free list", BOOK, "    std::ranges::fill(v_, T{});\n    free_ = 0;\n", "    std::ranges::fill(v_, T{});\n", LOOK, "CHECK"),
     ("cleared ring keeps its orders", BOOK, "    std::ranges::fill(ring_, 0u);\n", "", LOOK, "CHECK"),
     ("cleared spill keeps its orders", BOOK, "    spill_.clear();\n", "", LOOK, "CHECK"),
@@ -94,12 +109,18 @@ MUTANTS = [
     ("trial may allocate", MEASURE, ': forbidden_allocations ? "allocated"', "", TRIAL, "allocated"),
     ("trial may be wrong", MEASURE, ': !correct              ? "wrong result"', "", TRIAL, "wrong result"),
     # v5
-    ("router drops the last chunk", SHARDED, "if (open[s]->size != 0 && !next_chunk(s)) return false;", "open[s]->size = 0;", SHARDS, "!once.mismatch"),
-    ("router reads the wrong field", SHARDED, "shard_of(wire::detail::load_be<u16>(at + 3), shards)", "shard_of(wire::detail::load_be<u16>(at + 5), shards)", SHARDS, "!r.mismatch"),
-    ("router copies stale bytes", SHARDED, "else std::memcpy(to, at, size);", "", SHARDS, "CHECK"),
-    ("router changes a control frame", SHARDED, "      open[s]->size += size;", "      if (to[2] == std::byte{'S'}) to[6] ^= std::byte{1};\n      open[s]->size += size;", SHARDS, "!r.mismatch"),
-    ("worker decodes half of a chunk twice", SHARDED, "const wire::Result r = scan_ahead(bytes, s.book, step);", "wire::Result r = 0; for (int i = 0; i < 2 && r; ++i) if (const auto half = scan_ahead(bytes.first(bytes.size() / 2), s.book, step)) r = *r + *half; else r = half;", SHARDS, "!once.mismatch"),
+    ("router drops the last chunk", SHARDED, "if (open[p].to != open[p].chunk->data.data()) finish(p);", "(void)p;", SHARDS, "!once.mismatch"),
+    ("router reads the wrong field", SHARDED, "std::memcpy(&raw, at + 3, sizeof raw);", "std::memcpy(&raw, at + 5, sizeof raw);", SHARDS, "!r.mismatch"),
+    ("router copies stale bytes", SHARDED, "        std::memcpy(to, at, size);\n", "", SHARDS, "CHECK"),
+    ("router cuts long frames", SHARDED, "if (size > 40) [[unlikely]] std::memcpy(to + 40, at + 40, kCopy - 40);", "", SHARDS, "CHECK"),
+    ("router changes a control frame", SHARDED, "      open[p].to = to + size;", "      if (to[2] == std::byte{'S'}) to[6] ^= std::byte{1};\n      open[p].to = to + size;", SHARDS, "!r.mismatch"),
+    ("worker decodes half of a chunk twice", SHARDED, "const wire::Result r = scan_ahead(wire::Bytes{c.data.data(), c.size}, s.book, step);", "const wire::Bytes all{c.data.data(), c.size}; wire::Result r = 0; for (int i = 0; i < 2 && r; ++i) if (const auto half = scan_ahead(all.first(all.size() / 2), s.book, step)) r = *r + *half; else r = half;", SHARDS, "!once.mismatch"),
     ("worker keeps the last run's count", SHARDED, "      s.frames = 0;\n", "", SHARDS, "!r.mismatch"),
+    ("worker gives up with a chunk left", SHARDED, "fetch_sub(1, std::memory_order_acq_rel) != 1)", "fetch_sub(1, std::memory_order_acq_rel) > 2)", SHARDS, "CHECK"),
+    ("two workers own a partition", SHARDED, "if (shards_[p].queued.fetch_add(1, std::memory_order_acq_rel) == 0)", "if (shards_[p].queued.fetch_add(1, std::memory_order_acq_rel) < 2)", SHARDS, "CHECK"),
+    ("chunk is free before it is read", SHARDED, "      const Chunk& c = chunks_[chunk];\n", "      const Chunk& c = chunks_[chunk];\n      free_[chunk / 64].fetch_or(u64{1} << (chunk % 64), std::memory_order_release);\n", SHARDS, "CHECK"),
+    ("worker keeps the last run's queue", SHARDED, "      s.head = 0;\n", "", SHARDS, "CHECK"),
+    ("shards share a ladder index", SHARDED, "return u16(index * parts_ + part_);", "return u16(index * parts_);", SHARDS, "CHECK"),
     # the checker
     ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "probe: fill"),
     ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "probe: delta"),

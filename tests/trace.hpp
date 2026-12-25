@@ -84,7 +84,8 @@ inline std::vector<Event> make_trace(u64 seed, std::size_t n, u16 locates = kTra
   return out;
 }
 
-// The events as ITCH frames, with a non-book message after every seventh one.
+// The events as ITCH frames, with a short non-book message after every seventh one and a long one,
+// full of nonzero bytes, after every eleventh.
 inline std::vector<std::byte> encode(const std::vector<Event>& events) {
   std::vector<std::byte> out;
   auto put = [&](u64 x, int bytes) {
@@ -105,6 +106,10 @@ inline std::vector<std::byte> encode(const std::vector<Event>& events) {
       default: break;
     }
     if (++n % 7 == 0) header(12, 'S', 0), put('O', 1);
+    if (n % 11 == 0) {
+      header(50, 'I', e.loc);
+      for (int i = 0; i < 39; ++i) put(1 + (n + u64(i)) % 255, 1);
+    }
   }
   return out;
 }
