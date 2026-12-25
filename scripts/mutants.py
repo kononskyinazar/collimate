@@ -18,8 +18,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BOOK, VERIFY, AHEAD, MEASURE = "fast_book.hpp", "verify.hpp", "lookahead.hpp", "measure.hpp"
-SHARDED = "sharded.hpp"
+BOOK, VERIFY, AHEAD, MEASURE, SHARDED = "fast_book.hpp", "verify.hpp", "lookahead.hpp", "measure.hpp", "sharded.hpp"
 DIFF, LADDER, INDEX, FAST, ALLOC, LOOK, TRIAL, SHARDS = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test", "lookahead_test", "measure_test", "sharded_test"
 
 PLACE_PREV = "while (prev && orders_[prev].ref > ref) [[unlikely]] prev = orders_[prev].prev;"
@@ -100,7 +99,7 @@ MUTANTS = [
     ("router copies stale bytes", SHARDED, "else std::memcpy(to, at, size);", "", SHARDS, "CHECK"),
     ("router changes a control frame", SHARDED, "      open[s]->size += size;", "      if (to[2] == std::byte{'S'}) to[6] ^= std::byte{1};\n      open[s]->size += size;", SHARDS, "!r.mismatch"),
     ("worker decodes half of a chunk twice", SHARDED, "const wire::Result r = scan_ahead(bytes, s.book, step);", "wire::Result r = 0; for (int i = 0; i < 2 && r; ++i) if (const auto half = scan_ahead(bytes.first(bytes.size() / 2), s.book, step)) r = *r + *half; else r = half;", SHARDS, "!once.mismatch"),
-    ("worker keeps the last run's count", SHARDED, "      s->frames = 0;\n", "", SHARDS, "!r.mismatch"),
+    ("worker keeps the last run's count", SHARDED, "      s.frames = 0;\n", "", SHARDS, "!r.mismatch"),
     # the checker
     ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "probe: fill"),
     ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "probe: delta"),

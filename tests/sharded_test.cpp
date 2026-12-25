@@ -18,17 +18,6 @@ constexpr u16 kLocates = 5;  // enough that each of 3 or 4 shards gets one
 using Small = V3Book<DigestSink, 64>;
 Small small() { return Small({kTraceCaps.orders, kTraceCaps.levels, kLocates, kTraceCaps.levels_per_side}, RingRefIndex(kTraceCaps.orders, 6)); }
 
-void clear(auto& v5) {
-  v5.clear();
-  for (u32 s = 0; s < v5.size(); ++s) v5.book(s).sink() = {};
-}
-
-u64 digest_of(auto& v5) {
-  u64 sum = 0;
-  for (u32 s = 0; s < v5.size(); ++s) sum += v5.book(s).sink().value();
-  return sum;
-}
-
 void check_verified(const ShardedReport& r) {
   if (r.mismatch) std::fprintf(stderr, "mismatch: %s\n", r.mismatch);
   CHECK(r.frames.has_value() && !r.mismatch);
@@ -61,26 +50,24 @@ int main() {
     check_verified(whole);
     CHECK_EQ(whole.cuts, 1u);
     for (const u64 n : whole.shard_frames) CHECK(n > 0);
-    clear(v5);
+    v5.clear();
     const auto pieces = verify_sharded(day, kLocates, v5, 9'973);
     check_verified(pieces);
     CHECK(pieces.cuts > 10 && pieces.digest == whole.digest);
   }
 
   Sharded<Small> v5(3, small);
-  auto v4_accepts = [](wire::Bytes bytes, u64& digest) {
-    Small v4 = small();
-    auto rest = [](const auto&) { return true; };
-    const auto r = scan_ahead(bytes, v4, wire::book_consumer(v4, rest));
-    digest = v4.sink().value();
-    return r.has_value();
-  };
   auto same_verdict = [&](const std::vector<std::byte>& bytes) {
-    u64 want = 0;
-    const bool accepted = v4_accepts(bytes, want);
-    clear(v5);
+    Small v4 = small();  // a new one each time, so it does not rely on clear() as v5 does
+    auto rest = [](const auto&) { return true; };
+    const bool accepted = scan_ahead(bytes, v4, wire::book_consumer(v4, rest)).has_value();
+    v5.clear();
     CHECK_EQ(v5.run(bytes).has_value(), accepted);
-    if (accepted) CHECK_EQ(digest_of(v5), want);
+    if (accepted) {
+      u64 sum = 0;
+      for (u32 s = 0; s < v5.size(); ++s) sum += v5.book(s).sink().value();
+      CHECK_EQ(sum, v4.sink().value());
+    }
     return accepted;
   };
 

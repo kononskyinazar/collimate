@@ -295,16 +295,12 @@ struct Bench {
     return rc;
   }
 
-  // B4: from the first frame routed until the last worker is done.
+  // B4: from the first frame routed until the last worker finishes.
   template <class S>
   int time_shards() {
     const u32 n = u32(opt.shards);
     const Caps caps = shard_caps(kDayCaps, n);
     Sharded<V3Book<S>> v5(n, [&] { return V3Book<S>(caps); });
-    auto reset = [&] {
-      v5.clear();
-      for (u32 s = 0; s < n; ++s) v5.book(s).sink() = {};
-    };
     auto correct = [&] {
       u64 live = 0, digest = 0;
       for (u32 s = 0; s < n; ++s) {
@@ -316,7 +312,7 @@ struct Bench {
       }
       return live == want.live_orders && digest == want.digest;
     };
-    const int rc = run("frame", want.frames, false, reset, [&] { return v5.run(window).value_or(0); }, correct);
+    const int rc = run("frame", want.frames, false, [&] { v5.clear(); }, [&] { return v5.run(window).value_or(0); }, correct);
     std::printf("threads\t%u\tframes_per_worker", n + 1);
     for (u32 s = 0; s < n; ++s) std::printf("\t%llu", ull(v5.frames(s)));
     std::printf("\n");

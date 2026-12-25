@@ -21,10 +21,10 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FILE = ROOT / "data" / "01302019.NASDAQ_ITCH50"
-TRAIN = ROOT / "data" / "12302019.NASDAQ_ITCH50"  # PGO never trains on the day it is timed on
+TRAIN = ROOT / "data" / "12302019.NASDAQ_ITCH50"  # PGO trains on the other day, never the timed one
 WINDOW = 1_199_999_970
 FLAGS = ["-std=c++23", "-O3", "-DNDEBUG", "-w"]
-BOOK, WIRE, SHARD, AHEAD, BENCH = "fast_book.hpp", "wire.hpp", "sharded.hpp", "lookahead.hpp", "bench.cpp"
+BOOK, WIRE, SHARD, BENCH = "fast_book.hpp", "wire.hpp", "sharded.hpp", "bench.cpp"
 
 UNLINK_PREV = "*before[o.prev != 0] = o.next;"
 UNLINK_NEXT = "*after[o.next != 0] = o.prev;"
@@ -52,25 +52,16 @@ SCAN_NEON = """    const Entry* const first = v_.data();
     return v_.begin() + (e - first);"""
 
 
-def scan_by(n):
-    """Counts n entries at a time. The keys are sorted, so the count is the length of the run."""
-    return f"""    auto i = v_.end();
-    while (i - v_.begin() >= {n}) {{
+# Counts 4 entries at a time. The keys are sorted, so the count is the run length.
+SCAN_BY_4 = """    auto i = v_.end();
+    while (i - v_.begin() >= 4) {
       u32 less = 0;
-      for (int k = 1; k <= {n}; ++k) less += i[-k].key < key;
+      for (int k = 1; k <= 4; ++k) less += i[-k].key < key;
       i -= less;
-      if (less != {n}) return i;
-    }}
+      if (less != 4) return i;
+    }
     while (i != v_.begin() && i[-1].key < key) --i;
     return i;"""
-
-
-def window(w):
-    return [(BOOK, "template <Sink S = NullSink, u32 W = 1024>", f"template <Sink S = NullSink, u32 W = {w}>")]
-
-
-def ring_bits(k):
-    return [(BENCH, "return V3Book<S>(caps); }", f"return V3Book<S>(caps, RingRefIndex(caps.orders, {k})); }}")]
 
 
 def tests_first(*messages):
@@ -82,15 +73,12 @@ def tests_first(*messages):
     return [(WIRE, SWITCH, first + "\n" + chain + SWITCH)]
 
 
-V4, V4_DIGEST, V2B, V5 = ["b3", "--book=v4"], ["b3", "--book=v4", "--digest"], ["b3", "--book=v2b"], ["b4"]
+V4, V4_DIGEST, V2B, V5 = ("b3", "--book=v4"), ("b3", "--book=v4", "--digest"), ("b3", "--book=v2b"), ("b4",)
 Variant = collections.namedtuple("Variant", "name base edits flags", defaults=[(), ()])
 NO_BOOK = "const wire::Result r = scan_ahead(bytes, s.book, step);"
+NEON_SCAN = [(BOOK, SCAN, SCAN_NEON), (BOOK, "#include <algorithm>\n", "#include <arm_neon.h>\n#include <algorithm>\n")]
 VARIANTS = [
-    Variant("W=64", V4, window(64)),
-    Variant("W=256", V4, window(256)),
-    Variant("W=512", V4, window(512)),
-    Variant("W=2048", V4, window(2048)),
-    Variant("W=4096", V4, window(4096)),
+    *[Variant(f"W={w}", V4, [(BOOK, "u32 W = 1024>", f"u32 W = {w}>")]) for w in (64, 256, 512, 2048, 4096)],
     Variant("unlink that branches", V4, [
         (BOOK, UNLINK_PREV, "(o.prev ? orders_[o.prev].next : L.head) = o.next;"),
         (BOOK, UNLINK_NEXT, "(o.next ? orders_[o.next].prev : L.tail) = o.prev;")]),
@@ -102,19 +90,15 @@ VARIANTS = [
         (BENCH, "bool ok = live == want.live_orders && walk_digest(book) == want.digest;", "bool ok = true;")]),
     Variant("test A, D, U before the switch", V4, tests_first("AddOrder", "OrderDelete", "OrderReplace")),
     Variant("test D, A before the switch", V4, tests_first("OrderDelete", "AddOrder")),
-    Variant("NEON scan of sorted levels, v2b", V2B, [
-        (BOOK, SCAN, SCAN_NEON), (BOOK, "#include <algorithm>\n", "#include <arm_neon.h>\n#include <algorithm>\n")]),
-    Variant("portable scan by 4, v4", V4, [(BOOK, SCAN, scan_by(4))]),
-    Variant("NEON scan of the overflow, v4", V4, [
-        (BOOK, SCAN, SCAN_NEON), (BOOK, "#include <algorithm>\n", "#include <arm_neon.h>\n#include <algorithm>\n")]),
+    Variant("NEON scan of sorted levels, v2b", V2B, NEON_SCAN),
+    Variant("portable scan by 4, v4", V4, [(BOOK, SCAN, SCAN_BY_4)]),
+    Variant("NEON scan of the overflow, v4", V4, NEON_SCAN),
     Variant("ThinLTO", V4, (), ("-flto=thin",)),
     Variant("PGO and ThinLTO", V4, (), ("-flto=thin", "PGO")),
-    Variant("v5, 4 KB chunks", V5, [(SHARD, "kChunk = 16 * 1024", "kChunk = 4 * 1024")]),
-    Variant("v5, 64 KB chunks", V5, [(SHARD, "kChunk = 16 * 1024", "kChunk = 64 * 1024")]),
-    Variant("v5, 8 chunks per ring", V5, [(SHARD, "kChunks = 64", "kChunks = 8")]),
-    Variant("v5, 256 chunks per ring", V5, [(SHARD, "kChunks = 64", "kChunks = 256")]),
-    Variant("v5, 2^18 reference slots", V5, ring_bits(18)),
-    Variant("v5, 2^20 reference slots", V5, ring_bits(20)),
+    *[Variant(f"v5, {kb} KB chunks", V5, [(SHARD, "kChunk = 16 * 1024", f"kChunk = {kb} * 1024")]) for kb in (4, 64)],
+    *[Variant(f"v5, {n} chunks per ring", V5, [(SHARD, "kChunks = 64", f"kChunks = {n}")]) for n in (8, 256)],
+    *[Variant(f"v5, 2^{k} reference slots", V5, [
+        (BENCH, "return V3Book<S>(caps); }", f"return V3Book<S>(caps, RingRefIndex(caps.orders, {k})); }}")]) for k in (18, 20)],
     Variant("v5, FlatRefIndex, no hints", V5, [
         (BENCH, "Sharded<V3Book<S>> v5(n, [&] { return V3Book<S>(", "using Flat = FastBook<FlatRefIndex, DenseLadder<1024>, S>; Sharded<Flat> v5(n, [&] { return Flat("),
         (SHARD, NO_BOOK, "const wire::Result r = wire::scan(bytes, step);")]),
@@ -188,14 +172,14 @@ def main():
                 tmp, j[0], j[1].edits, [f for f in j[1].flags if f != "PGO"]), enumerate(jobs)))
         times = collections.defaultdict(list)
         for i in range(args.rounds):
-            for mode in dict.fromkeys(tuple(v.base) for v in chosen):
-                runs = [(mode, exes[0]), *((v.name, exe) for v, exe in zip(chosen, exes[1:]) if tuple(v.base) == mode)]
+            for mode in dict.fromkeys(v.base for v in chosen):
+                runs = [(mode, exes[0]), *((v.name, exe) for v, exe in zip(chosen, exes[1:]) if v.base == mode)]
                 for name, exe in runs[::-1] if i % 2 else runs:  # so that drift favours neither side
                     times[name].append(time_one(exe, mode, args.trials))
     show = lambda t: f"{sorted(t)[len(t) // 2]:.2f}\t{min(t):.2f}\t{max(t):.2f}"
     print("variant\tns_per_frame\tmin\tmax\tshipped\tmin\tmax")
     for v in chosen:
-        print(f"{v.name}\t{show(times[v.name])}\t{show(times[tuple(v.base)])}")
+        print(f"{v.name}\t{show(times[v.name])}\t{show(times[v.base])}")
 
 
 if __name__ == "__main__":

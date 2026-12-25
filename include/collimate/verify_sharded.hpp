@@ -6,9 +6,7 @@
 #include <vector>
 
 #include "collimate/book.hpp"
-#include "collimate/event.hpp"
 #include "collimate/sharded.hpp"
-#include "collimate/sinks.hpp"
 #include "collimate/wire.hpp"
 
 namespace collimate {
@@ -46,7 +44,7 @@ struct ShardedReport {
 };
 
 // Replays bytes in pieces of `every` frames. v0 reads each piece first. After each piece
-// all workers are done, so the books are at the same point of the day.
+// all workers finish, so the books are at the same point of the day.
 template <class Book>
 ShardedReport verify_sharded(wire::Bytes bytes, std::size_t locates, Sharded<Book, FrameCheck>& v5, u64 every) {
   V0Book<> v0(locates);
@@ -54,27 +52,22 @@ ShardedReport verify_sharded(wire::Bytes bytes, std::size_t locates, Sharded<Boo
   report.shard_frames.resize(v5.size());
   auto rest = [](const auto&) { return true; };
   auto consume = wire::book_consumer(v0, rest);
-  std::vector<OrderRow> rows;
+  std::vector<std::vector<OrderRow>> want_rows(v5.size());
+  std::vector<OrderRow> got_rows;
 
   auto compare = [&]() -> const char* {
-    rows.clear();
-    v0.walk([&](const OrderRow& r) { rows.push_back(r); });
+    for (auto& w : want_rows) w.clear();
+    v0.walk([&](const OrderRow& r) { want_rows[shard_of(r.locate, v5.size())].push_back(r); });
     report.digest = walk_digest(v0);
-    report.live_orders = rows.size();
+    report.live_orders = v0.live_orders();
     u64 digest = 0;
     for (u32 s = 0; s < v5.size(); ++s) {
       if (!v5.observer(s).finished()) return "frames of a shard";
       const Book& book = v5.book(s);
       if (!book.consistent()) return "structure";
-      auto want = rows.begin();
-      auto skip = [&] { want = std::find_if(want, rows.end(), [&](const OrderRow& r) { return shard_of(r.locate, v5.size()) == s; }); };
-      bool same = true;
-      book.walk([&](const OrderRow& r) {
-        skip();
-        same = same && want != rows.end() && *want++ == r;
-      });
-      skip();
-      if (!same || want != rows.end()) return "queue rows";
+      got_rows.clear();
+      book.walk([&](const OrderRow& r) { got_rows.push_back(r); });
+      if (got_rows != want_rows[s]) return "queue rows";
       digest += book.sink().value();
     }
     return digest == report.digest ? nullptr : "digest";
