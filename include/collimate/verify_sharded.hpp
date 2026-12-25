@@ -45,8 +45,8 @@ struct ShardedReport {
 
 // Replays bytes in pieces of `every` frames. v0 reads each piece first. After each piece
 // all workers finish, so the books are at the same point of the day.
-template <class Book>
-ShardedReport verify_sharded(wire::Bytes bytes, std::size_t locates, Sharded<Book, FrameCheck>& v5, u64 every) {
+template <class Book, std::size_t kChunk>
+ShardedReport verify_sharded(wire::Bytes bytes, std::size_t locates, Sharded<Book, FrameCheck, kChunk>& v5, u64 every) {
   V0Book<> v0(locates);
   ShardedReport report;
   report.shard_frames.resize(v5.size());

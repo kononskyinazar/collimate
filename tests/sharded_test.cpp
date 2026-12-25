@@ -15,8 +15,22 @@ using namespace fixture;
 namespace {
 
 constexpr u16 kLocates = 5;  // enough that each of 3 or 4 shards gets one
-using Small = V3Book<DigestSink, 64>;
-Small small() { return Small({kTraceCaps.orders, kTraceCaps.levels, kLocates, kTraceCaps.levels_per_side}, RingRefIndex(kTraceCaps.orders, 6)); }
+constexpr u16 kManyLocates = 32;
+using Oracle = V3Book<DigestSink, 64>;
+using Small = ShardBook<DigestSink, 64>;
+constexpr Caps caps(u16 locates) { return {kTraceCaps.orders, kTraceCaps.levels, locates, kTraceCaps.levels_per_side}; }
+Oracle oracle(u16 locates) { return Oracle(caps(locates), RingRefIndex(kTraceCaps.orders, 6)); }
+Small small(u16 locates, u32 p, u32 parts) { return Small(caps(locates), RingRefIndex(kTraceCaps.orders, 6), {}, {p, parts}); }
+
+// Small chunks, so that the long traces below need more than there are and the router waits.
+template <class Observer = NoObserver>
+using Shards = Sharded<Small, Observer, 1024>;
+
+u64 digest_of(auto& v5) {
+  u64 sum = 0;
+  for (u32 s = 0; s < v5.size(); ++s) sum += v5.book(s).sink().value();
+  return sum;
+}
 
 void check_verified(const ShardedReport& r) {
   if (r.mismatch) std::fprintf(stderr, "mismatch: %s\n", r.mismatch);
@@ -26,26 +40,33 @@ void check_verified(const ShardedReport& r) {
 }  // namespace
 
 int main() {
-  for (u32 shards = 1; shards <= Sharded<Small>::kMaxShards; ++shards) {
+  for (u32 shards = 1; shards <= Shards<>::kMaxPartitions; ++shards) {
     std::vector<u32> locates(shards);
     for (u32 loc = 0; loc < 10'000; ++loc) ++locates[shard_of(u16(loc), shards)];
     for (const u32 n : locates) CHECK(n > 9'000 / shards && n < 11'000 / shards);
+    // Each locate has one ladder in its own shard, and one that is out of range has none.
+    for (u32 loc = 0; loc < 65'536; ++loc) {
+      const u32 s = shard_of(u16(loc), shards);
+      const ShardLocates mine(s, shards);
+      CHECK(mine.locate(mine.index(u16(loc))) == loc);
+      CHECK((mine.index(u16(loc)) < mine.count(10'000)) == (loc < 10'000));
+      CHECK(loc >= 10'000 || mine.count(10'000) == locates[s]);
+    }
   }
 
   // Two orders that come and go. A worker that decodes the first pair twice and never the
   // second ends with the right count and the right, empty book.
   {
-    Sharded<Small, FrameCheck> v5(1, small);
+    Shards<FrameCheck> v5(1, 1, [](u32 p) { return small(kLocates, p, 1); });
     const auto pairs = encode({{1, 0, 5, 500, 1, 'A', 0}, {1, 0, 0, 0, 1, 'D', 0}, {2, 0, 5, 500, 1, 'A', 0}, {2, 0, 0, 0, 1, 'D', 0}});
     const auto once = verify_sharded(pairs, kLocates, v5, 4);
     CHECK(once.frames == wire::Result(4) && !once.mismatch);
   }
 
-  // More than one ring of chunks, so the router also waits for the workers.
   const auto day = encode(make_trace(1, 120'000, kLocates));
-  CHECK(day.size() > 3 * 1024 * 1024);
+  CHECK(day.size() > 3 * 1024 * 1024);  // the chunks hold 512 KB
   for (const u32 shards : {1u, 2u, 3u, 4u}) {
-    Sharded<Small, FrameCheck> v5(shards, small);
+    Shards<FrameCheck> v5(shards, shards, [=](u32 p) { return small(kLocates, p, shards); });
     const auto whole = verify_sharded(day, kLocates, v5, ~u64{0});
     check_verified(whole);
     CHECK_EQ(whole.cuts, 1u);
@@ -56,22 +77,18 @@ int main() {
     CHECK(pieces.cuts > 10 && pieces.digest == whole.digest);
   }
 
-  Sharded<Small> v5(3, small);
+  Shards<> v5(3, 3, [](u32 p) { return small(kLocates, p, 3); });
   auto same_verdict = [&](const std::vector<std::byte>& bytes) {
-    Small v4 = small();  // a new one each time, so it does not rely on clear() as v5 does
+    Oracle v4 = oracle(kLocates);  // a new one each time, so it does not rely on clear() as v5 does
     auto rest = [](const auto&) { return true; };
     const bool accepted = scan_ahead(bytes, v4, wire::book_consumer(v4, rest)).has_value();
     v5.clear();
     CHECK_EQ(v5.run(bytes).has_value(), accepted);
-    if (accepted) {
-      u64 sum = 0;
-      for (u32 s = 0; s < v5.size(); ++s) sum += v5.book(s).sink().value();
-      CHECK_EQ(sum, v4.sink().value());
-    }
+    if (accepted) CHECK_EQ(digest_of(v5), v4.sink().value());
     return accepted;
   };
 
-  // The first update of a long file is bad, so the router fills the dead worker's ring.
+  // The first update of a long file is bad, so the router runs out of chunks behind the dead worker.
   auto bad = day;
   bad[2 + 11 + 8] = std::byte{'?'};  // its side
   CHECK(!same_verdict(bad));
@@ -90,37 +107,37 @@ int main() {
   }
   CHECK(rejected > 100 && rejected < 500);
 
-  // Decoupled workers < partitions with PartitionLadder + LadderPool (verified and TSan checked).
-  {
-    constexpr u16 kManyLocates = 32;
-    using PartSmall = ShardedV3Book<DigestSink, 64>;
-    const auto wide = encode(make_trace(2, 120'000, kManyLocates));
-    for (const auto [workers, parts] : std::array<std::pair<u32, u32>, 3>{{{2, 6}, {3, 12}, {4, 16}}}) {
-      LadderPool<DenseLadder<64>> ladders(kManyLocates, parts);
-      Sharded<PartSmall, FrameCheck> vp(workers, parts, [&](u32 p) {
-        auto sc = ladders.scope(p);
-        return PartSmall({kTraceCaps.orders, kTraceCaps.levels, kManyLocates, kTraceCaps.levels_per_side},
-                         RingRefIndex(kTraceCaps.orders, 6));
-      });
-      const auto whole = verify_sharded(wide, kManyLocates, vp, ~u64{0});
-      check_verified(whole);
-      for (const u64 n : whole.shard_frames) CHECK(n > 0);
-      vp.clear();
-      const auto pieces = verify_sharded(wide, kManyLocates, vp, 9'973);
-      check_verified(pieces);
-      CHECK(pieces.cuts > 10 && pieces.digest == whole.digest);
-    }
+  // Fewer workers than partitions, so partitions move between workers.
+  const auto wide = encode(make_trace(2, 120'000, kManyLocates));
+  for (const auto [workers, parts] : {std::pair{2u, 6u}, {3u, 12u}, {4u, 16u}}) {
+    Shards<FrameCheck> many(workers, parts, [=](u32 p) { return small(kManyLocates, p, parts); });
+    const auto whole = verify_sharded(wide, kManyLocates, many, ~u64{0});
+    check_verified(whole);
+    for (const u64 n : whole.shard_frames) CHECK(n > 0);
+    many.clear();
+    const auto pieces = verify_sharded(wide, kManyLocates, many, 9'973);
+    check_verified(pieces);
+    CHECK(pieces.cuts > 10 && pieces.digest == whole.digest);
+    many.clear();
+    CHECK(!many.run(bad).has_value());
+    many.clear();
+    CHECK(many.run(day).has_value());
+  }
 
-    // Error propagation & recovery with workers < partitions.
-    LadderPool<DenseLadder<64>> ladders(kLocates, 5);
-    Sharded<PartSmall> vp(2, 5, [&](u32 p) {
-      auto sc = ladders.scope(p);
-      return PartSmall({kTraceCaps.orders, kTraceCaps.levels, kLocates, kTraceCaps.levels_per_side},
-                       RingRefIndex(kTraceCaps.orders, 6));
-    });
-    CHECK(!vp.run(bad).has_value());
-    vp.clear();
-    const auto ok = vp.run(day);
-    CHECK(ok.has_value());
+  // Chunks of a few frames, so partitions are claimed and given up all the time, with more
+  // threads than cores to stop workers at any point. A chunk that is applied twice, or never,
+  // changes the digest or the verdict.
+  const auto short_day = encode(make_trace(9, 4'000, kManyLocates));
+  Oracle v4 = oracle(kManyLocates);
+  auto rest = [](const auto&) { return true; };
+  const auto want = scan_ahead(short_day, v4, wire::book_consumer(v4, rest));
+  CHECK(want.has_value());
+  for (const auto [workers, parts] : {std::pair{4u, 4u}, {4u, 16u}, {16u, 32u}}) {
+    Sharded<Small, NoObserver, 256> busy(workers, parts, [=](u32 p) { return small(kManyLocates, p, parts); });
+    for (int i = 0; i < 1'500; ++i) {
+      busy.clear();
+      CHECK(busy.run(short_day) == std::optional(*want));
+      CHECK_EQ(digest_of(busy), v4.sink().value());
+    }
   }
 }

@@ -482,13 +482,20 @@ struct Caps {
 // locate 8,906 and 4,227 levels on one side. Each capacity adds at least 10%.
 inline constexpr Caps kDayCaps{2'400'000, 1'000'000, 10'000, 6'000};
 
+// Which locates a book holds, and where their ladders are.
+struct AllLocates {
+  static constexpr u32 count(u32 locates) noexcept { return locates; }
+  static constexpr u32 index(u16 locate) noexcept { return locate; }
+  static constexpr u16 locate(u32 index) noexcept { return u16(index); }
+};
+
 // Pooled book shared by all rungs. A handler returns false on malformed input;
 // the book is then poisoned (memory-safe, state unspecified) and the caller must stop (SPEC §5.3).
-template <RefIndex Refs, PriceLadder Ladder, Sink S = NullSink>
+template <RefIndex Refs, PriceLadder Ladder, Sink S = NullSink, class Locates = AllLocates>
 class FastBook {
  public:
-  FastBook(const Caps& c, Refs refs, S sink = {})
-      : orders_(c.orders), levels_(c.levels), refs_(std::move(refs)), ladders_(c.locates), sink_(std::move(sink)) {
+  FastBook(const Caps& c, Refs refs, S sink = {}, Locates mine = {})
+      : orders_(c.orders), levels_(c.levels), refs_(std::move(refs)), mine_(mine), ladders_(mine.count(c.locates)), sink_(std::move(sink)) {
     for (Ladder& l : ladders_) l.reserve(c.levels_per_side);
   }
   explicit FastBook(const Caps& c, S sink = {}) requires std::constructible_from<Refs, u32>
@@ -497,7 +504,7 @@ class FastBook {
   FastBook(FastBook&&) = default;
 
   [[nodiscard]] bool add(u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
-    if ((loc >= ladders_.size()) | (qty == 0)) [[unlikely]] return false;
+    if ((mine_.index(loc) >= ladders_.size()) | (qty == 0)) [[unlikely]] return false;
     return place(orders_.alloc("order"), loc, ref, s, qty, px);
   }
 
@@ -546,13 +553,13 @@ class FastBook {
   }
 
   Top top(u16 loc, Side s) const noexcept {
-    if (loc >= ladders_.size()) return {};
-    const Level& L = levels_[ladders_[loc].best(s)];
+    if (mine_.index(loc) >= ladders_.size()) return {};
+    const Level& L = levels_[ladder(loc).best(s)];
     return {L.price, L.qty};
   }
   LevelView level(u16 loc, Side s, u32 px) const noexcept {
-    if (loc >= ladders_.size()) return {};
-    const Level& L = levels_[ladders_[loc].find(s, px)];
+    if (mine_.index(loc) >= ladders_.size()) return {};
+    const Level& L = levels_[ladder(loc).find(s, px)];
     return {L.qty, orders_[L.head].ref, orders_[L.tail].ref};
   }
   Links links(u64 ref) const noexcept {
@@ -564,12 +571,12 @@ class FastBook {
 
   template <class F>
   void walk(F&& f) const {
-    for (std::size_t loc = 0; loc < ladders_.size(); ++loc)
+    for (u32 at = 0; at < ladders_.size(); ++at)
       for (const Side s : {Side::Bid, Side::Ask})
-        ladders_[loc].for_each(s, [&](u32 lvl) {
+        ladders_[at].for_each(s, [&](u32 lvl) {
           const Level& L = levels_[lvl];
           for (u32 i = L.head; i; i = orders_[i].next)
-            f(OrderRow{static_cast<u16>(loc), s, L.price, orders_[i].ref, orders_[i].qty});
+            f(OrderRow{mine_.locate(at), s, L.price, orders_[i].ref, orders_[i].qty});
         });
   }
 
@@ -578,22 +585,22 @@ class FastBook {
     bool ok = true;
     std::size_t n_orders = 0;
     std::vector<bool> live_orders(orders_.size()), live_levels(levels_.size());
-    for (std::size_t loc = 0; loc < ladders_.size(); ++loc)
+    for (u32 at = 0; at < ladders_.size(); ++at)
       for (const Side s : {Side::Bid, Side::Ask}) {
-        if (!ladders_[loc].audit(s)) return false;  // first, because for_each trusts the ladder
+        if (!ladders_[at].audit(s)) return false;  // first, because for_each trusts the ladder
         u32 prev_lvl = 0;
-        ladders_[loc].for_each(s, [&](u32 lvl) {
+        ladders_[at].for_each(s, [&](u32 lvl) {
           if (!(ok = ok && lvl && lvl < levels_.size())) return;
           const Level& L = levels_[lvl];
-          ok = L.head && ladders_[loc].find(s, L.price) == lvl &&
-               (prev_lvl ? key_of(s, levels_[prev_lvl].price) < key_of(s, L.price) : ladders_[loc].best(s) == lvl);
+          ok = L.head && ladders_[at].find(s, L.price) == lvl &&
+               (prev_lvl ? key_of(s, levels_[prev_lvl].price) < key_of(s, L.price) : ladders_[at].best(s) == lvl);
           prev_lvl = lvl;
           live_levels[lvl] = true;
           u64 qty = 0;
           u32 prev = 0;
           for (u32 i = L.head; ok && i; prev = i, i = orders_[i].next) {
             const Order& o = orders_[i];
-            ok = o.prev == prev && o.lvl == lvl && o.loc == loc && o.side == s && o.qty &&
+            ok = o.prev == prev && o.lvl == lvl && o.loc == mine_.locate(at) && o.side == s && o.qty &&
                  (!prev || orders_[prev].ref < o.ref) && refs_.find(o.ref, orders_.data()) == i;
             qty += o.qty;
             live_orders[i] = true;
@@ -601,7 +608,7 @@ class FastBook {
           }
           ok = ok && L.tail == prev && L.qty == qty;
         });
-        if (!prev_lvl) ok = ok && ladders_[loc].best(s) == 0;
+        if (!prev_lvl) ok = ok && ladders_[at].best(s) == 0;
       }
     return ok && refs_.count() == n_orders && orders_.partitioned(std::move(live_orders)) &&
            levels_.partitioned(std::move(live_levels));
@@ -633,6 +640,9 @@ class FastBook {
   const S& sink() const noexcept { return sink_; }
 
  private:
+  Ladder& ladder(u16 loc) noexcept { return ladders_[mine_.index(loc)]; }
+  const Ladder& ladder(u16 loc) const noexcept { return ladders_[mine_.index(loc)]; }
+
   // Slot 0 has qty 0, so an absent order fails the share check.
   bool owns(u32 i, u16 loc, u32 n) const noexcept {
     const Order& o = orders_[i];
@@ -658,7 +668,7 @@ class FastBook {
 
   bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
     bool created = false;
-    const u32 lvl = ladders_[loc].find_or_create(s, px, [&] {
+    const u32 lvl = ladder(loc).find_or_create(s, px, [&] {
       created = true;
       const u32 l = levels_.alloc("level");
       levels_[l] = {i, i, px, qty};
@@ -688,7 +698,7 @@ class FastBook {
   void remove_order(const Order& o) noexcept {
     sink_.on_delta({o.ref, o.price, o.qty, 0, o.loc, o.side});
     if ((o.prev | o.next) == 0) {
-      ladders_[o.loc].erase(o.side, o.price);
+      ladder(o.loc).erase(o.side, o.price);
       levels_.free(o.lvl);
       return;
     }
@@ -717,6 +727,7 @@ class FastBook {
   Pool<Order, &Order::next> orders_;
   Pool<Level, &Level::head> levels_;
   Refs refs_;
+  [[no_unique_address]] Locates mine_;
   std::vector<Ladder> ladders_;
   [[no_unique_address]] S sink_;
 };

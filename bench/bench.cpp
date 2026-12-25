@@ -300,12 +300,7 @@ struct Bench {
   int time_shards() {
     const u32 n = u32(opt.shards);
     const u32 parts = default_partitions(n);
-    const Caps caps = shard_caps(kDayCaps, parts);
-    LadderPool<DenseLadder<1024>> ladders(caps.locates, parts);
-    Sharded<ShardedV3Book<S>> v5(n, parts, [&](u32 p) {
-      auto sc = ladders.scope(p);
-      return ShardedV3Book<S>(caps);
-    });
+    Sharded<ShardBook<S>> v5(n, parts, [&](u32 p) { return shard_book<S>(kDayCaps, p, parts); });
     auto correct = [&] {
       u64 live = 0, digest = 0;
       for (u32 s = 0; s < v5.size(); ++s) {
