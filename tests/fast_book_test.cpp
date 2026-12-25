@@ -99,7 +99,7 @@ int main() {
     CHECK(pool.partitioned({false, false, false, false}));
     for (u32 i = 1; i <= 3; ++i) CHECK(pool.alloc("level") == i);
     CHECK(pool.free_head() == 0 && pool.partitioned({false, true, true, true}));
-    pool.alloc_if(false, "level");
+    CHECK(!aborts([&] { return pool.alloc_if(false, "level"), true; }));
   }
 
   // Exercise capacity before any caller can dereference an out-of-range index.

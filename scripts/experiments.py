@@ -73,7 +73,7 @@ SCAN_NEON = """    const Entry* const first = v_.data();
 
 
 
-V4, V4_DIGEST, V2B, V5 = ("b3", "--book=v4"), ("b3", "--book=v4", "--digest"), ("b3", "--book=v2b"), ("b4", "--shards=9")
+V4, V4_DIGEST, V2B, V5 = ("b3", "--book=v4"), ("b3", "--book=v4", "--digest"), ("b3", "--book=v2b"), ("b4", "--shards=3")
 Variant = collections.namedtuple("Variant", "name base edits flags", defaults=[(), ()])
 NO_BOOK = "const wire::Result r = scan_ahead(wire::Bytes{c.data.data(), c.size}, s.book, step);"
 NEON_SCAN = [(BOOK, SCAN, SCAN_NEON), (BOOK, "#include <algorithm>\n", "#include <arm_neon.h>\n#include <algorithm>\n")]
@@ -91,18 +91,22 @@ VARIANTS = [
     Variant("linear scan of the overflow", V4, [(BOOK, SCAN, SCAN_LINEAR)]),
     Variant("NEON scan of the overflow", V4, NEON_SCAN),
     Variant("NEON scan of sorted levels, v2b", V2B, NEON_SCAN),
-    Variant("no ladder hint", V4, [(AHEAD, "        book.prefetch_ladder(locate(far));\n", "")]),
+    Variant("no ladder hint", V4, [(AHEAD, "        hint_ladder(far);\n", "")]),
     Variant("dispatch groups of 2", V4, [(AHEAD, "kGroup = 4", "kGroup = 2"), (AHEAD, "kGroups = 32", "kGroups = 64")]),
     *[Variant(f"2^{k} reference slots", V4, [(BOOK, "BasicRingRefIndex<0, 24>", f"BasicRingRefIndex<0, {k}>")]) for k in (22, 23)],
     Variant("ThinLTO", V4, (), ("-flto=thin",)),
     Variant("PGO and ThinLTO", V4, (), ("-flto=thin", "PGO")),
-    *[Variant(f"v5, {kb} KB chunks", V5, [(SHARD, "kChunk = 64 * 1024", f"kChunk = {kb} * 1024")]) for kb in (16, 32)],
-    *[Variant(f"v5, {n} partitions per worker", V5, [(SHARD, "workers * 2u", f"workers * {n}u")]) for n in (1, 3)],
+    *[Variant(f"v5, {kb} KB chunks", V5, [(SHARD, "kChunk = 128 * 1024", f"kChunk = {kb} * 1024")]) for kb in (32, 64, 256)],
+    *[Variant(f"v5, {n} partitions per worker", V5, [(SHARD, "workers <= 4 ? 3u : 2u", f"{n}u")]) for n in (1, 2, 4)],
+    *[Variant(f"v5, hints {d} frames ahead", V5, [(AHEAD, "kDistance = 20", f"kDistance = {d}")]) for d in (8, 16, 24, 28)],
+    *[Variant(f"v5, W={w}", V5, [(SHARD, "u32 W = 1024>", f"u32 W = {w}>")]) for w in (512, 2048)],
     Variant("v5, slot from the reference, not ref >> 2", V5, [(BOOK, "BasicRingRefIndex<2, 22>", "BasicRingRefIndex<0, 22>")]),
-    Variant("v5, 2^20 reference slots", V5, [(BOOK, "BasicRingRefIndex<2, 22>", "BasicRingRefIndex<2, 20>")]),
-    Variant("v5, FlatRefIndex, no hints", V5, [
-        (SHARD, "FastBook<ShardRefIndex,", "FastBook<FlatRefIndex,"), (SHARD, "ShardRefIndex(caps.orders)", "FlatRefIndex(caps.orders)"),
-        (SHARD, NO_BOOK, "const wire::Result r = wire::scan(wire::Bytes{c.data.data(), c.size}, step);")]),
+    *[Variant(f"v5, 2^{k} reference slots", V5, [(SHARD, "parts <= 9 ? 23 : 22", f"{k}")]) for k in (20, 22)],
+    Variant("v5, v4's book in each partition", V5, [
+        (SHARD, "TickBook<S, W, ShardLocates>", "FastBook<ShardRefIndex, DenseLadder<W>, S, ShardLocates>")]),
+    Variant("v5, router only routes", V5, [
+        (SHARD, "      if (chunk == kPool) help();\n", ""),
+        (SHARD, "      if (!run_worker(0)) stop_.store(true, std::memory_order_release);\n", "")]),
     # Limits, not candidates: they skip the book, so bench does not check one.
     Variant("limit: v5 router, workers discard", V5, [
         (SHARD, NO_BOOK, "u64 n = 0; for (std::size_t at = 0; at < c.size; ++n) at += 2u + wire::detail::load_be<u16>(&c.data[at]); const wire::Result r = n;"),
