@@ -30,7 +30,7 @@ uptime | sed 's/^.*load/# load/'
 rested() { sleep 60; run $headline "$@"; }
 if [ "${1:-}" = --shards ]; then
   rested b3 --book=v4
-  for shards in 9 1 2 3 4 6 8 10 9; do rested b4 --shards=$shards; done
+  for shards in 3 1 2 4 6 8 9 10 3; do rested b4 --shards=$shards; done
   rested b3 --book=v4
   exit
 fi
