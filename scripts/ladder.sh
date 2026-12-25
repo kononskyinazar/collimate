@@ -2,7 +2,7 @@
 # Every row of docs/bench, one process each, one after another. Takes about 9 minutes.
 #   scripts/ladder.sh > OUT                     without CPU counters
 #   sudo scripts/ladder.sh --counters > OUT     with them (macOS)
-#   scripts/ladder.sh --shards > OUT            v5 instead, about 9 minutes, resting before each run
+#   scripts/ladder.sh --shards > OUT            v5 instead, about 13 minutes, resting before each run
 set -eu
 cd "$(dirname "$0")/.."
 bench=build/release/bench
@@ -26,11 +26,11 @@ if [ "$(uname)" = Darwin ]; then
 fi
 uptime | sed 's/^.*load/# load/'
 
-# Four busy cores slow down within a minute on the M5 (SPEC §7).
+# Busy cores slow down within a minute on the M5 (SPEC §7).
 rested() { sleep 60; run $headline "$@"; }
 if [ "${1:-}" = --shards ]; then
   rested b3 --book=v4
-  for shards in 3 1 2 4 6 3; do rested b4 --shards=$shards; done
+  for shards in 9 1 2 3 4 6 8 10 9; do rested b4 --shards=$shards; done
   rested b3 --book=v4
   exit
 fi

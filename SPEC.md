@@ -71,24 +71,27 @@ Always-on checks that read only lines the handler already loads: side/printable 
 | v2 | `FlatRefIndex` | `SortedLadder` | plain | the hash alone |
 | v2b | `RingRefIndex` | `SortedLadder` | plain | ref locality alone |
 | v3 | `RingRefIndex` (A3) | `DenseLadder<W>` | plain | the price structure alone |
-| v4 | same as v3 | same as v3 | plus a **prefetching cursor** (§5.5) | prefetching alone |
-| v5 | same as v4, per shard | same | 1 router + S workers | sharding (aggregate, core count stated) |
+| v4 | same as v3 | same as v3 | reads ahead and applies **groups of four** (§5.5) | the loop alone |
+| v5 | `ShardRefIndex`, per partition | same as v3 | 1 router + W workers | sharding (aggregate, core count stated) |
 
 - **FlatRefIndex (v2):** linear probing, pow2, Fibonacci hash of low-32 ref bits, 8 B slots {tag, idx}, idx 0 = empty, load ≤ 0.5. Full-ref check reads `pool[idx].ref` (the line needed next anyway). **Backward-shift deletion** (Knuth Alg. R): no tombstones, so probe lengths depend only on the live set, never on 300M messages of history.
-- **RingRefIndex (v2b):** `u32 ring[2^k]` by `ref & mask` (k=22 → 16 MB default; k from the A3 ring hit rates); an older live order that collides on insert is evicted into a FlatRefIndex spill, which peaks at 1,520,985 (01302019) and 1,689,758 (12302019) orders for k=22. Occupied slot ⇔ live order (take clears it), so no flags. Correct for any ref distribution; the bet is locality (16–32 adjacent refs per line).
-- **DenseLadder<W> (v3):** per side: anchor, `u64 sum` + `bits[W/64]`, `u32 slot[W]` (level indices), sorted overflow vector. Whole-cent ticks only (`px % 100 != 0` → overflow). `best() = min(window via ctz, overflow.back())`, so **correctness is independent of the anchor policy**. When an add goes to the overflow and the side's best is then a whole-cent overflow price, recenter; the new anchor puts that best at W/8. A recenter merges the window into the overflow in place and moves back what fits, so it moves (key, level index) pairs, needs no scratch memory and does not allocate. Count recenters and report them with tail figures. W is a power of two from 64 to 4096, stored inline. Neither day meets p99.9 at any supported W, so A8 falls back to 4096. **W = 1024 is the default.** It covers 99.50% (01302019) and 97.24% (12302019) of the A8 distances, which leave out sub-penny prices and empty sides, so this is not a window hit rate. Ladders for 10,000 locates take about 85 MB at 1024 and 339 MB at 4096, without the overflow, and both ran equally fast (below). The W5 sweep (§7) gives 18.7 ns at 1024 and 18.3 at 4096, which is 2% for four times the memory, so 1024 stays.
+- **RingRefIndex (v2b):** `u32 ring[2^k]` by `ref & mask` (k=24 → 64 MB; k=22 was the default until the speed work of §7); an older live order that collides on insert is evicted into a FlatRefIndex spill, which peaks at 1,520,985 (01302019) and 1,689,758 (12302019) orders for k=22. Occupied slot ⇔ live order (take clears it), so no flags. Correct for any ref distribution; the bet is locality (16–32 adjacent refs per line).
+- **DenseLadder<W> (v3):** per side: anchor, `u64 sum` + `bits[W/64]`, `u32 slot[W]` (level indices), sorted overflow vector (searched from the end for 4 entries, then by halves). Whole-cent ticks only (`px % 100 != 0` → overflow). `best() = min(window via ctz, overflow.back())`, so **correctness is independent of the anchor policy**. When an add goes to the overflow and the side's best is then a whole-cent overflow price, recenter; the new anchor puts that best at W/8. A recenter merges the window into the overflow in place and moves back what fits, so it moves (key, level index) pairs, needs no scratch memory and does not allocate. Count recenters and report them with tail figures. W is a power of two from 64 to 4096, stored inline. Neither day meets p99.9 at any supported W, so A8 falls back to 4096. **W = 1024 is the default.** It covers 99.50% (01302019) and 97.24% (12302019) of the A8 distances, which leave out sub-penny prices and empty sides, so this is not a window hit rate. Ladders for 10,000 locates take about 85 MB at 1024 and 339 MB at 4096, without the overflow, and both ran equally fast (below). The W5 sweep (§7) gives 18.7 ns at 1024 and 18.3 at 4096, which is 2% for four times the memory, so 1024 stays.
 - **Recorded prediction:** v2b→v3 is small or negative (E/C/X/D already bypass the ladder). v3→v4 is the large step.
 - **First look (W3, not a benchmark): the v2b→v3 prediction looks wrong.** First 40,000,000 frames of 01302019, `replay` unwarmed, Low Power Mode on, 5 interleaved runs each, median (range) in ns/frame: v2b 81 (81–82), v3 W=256 65 (64–66), W=1024 61 (60–62), W=4096 60 (60–61). All 20 runs ended with the same digest.
 - **Measured (§7):** v2b→v3 is 29.9 to 21.3 ns (−29%) and v3→v4 is 21.3 to 17.2 ns (−19%). The v3 prediction was wrong. v3 cuts 8.7 ns and v4 4.1, so v3 is the larger step.
 
-### 5.5 v4: a cursor that prefetches
+### 5.5 v4: read ahead, apply in groups
 
-v4 is v3's book and v3's loop, plus one cursor (`lookahead.hpp`) that reads the raw frames ahead of the decoder. Each step reads the order reference of the frame 2d ahead and prefetches its ring slot, then prefetches the order that the ring slot of the frame d ahead points to. Default d = 8, at most 31.
+v4 is v3's book with another loop (`lookahead.hpp`). The loop reads raw frames ahead of the updates and applies them four at a time.
 
-- **Hints only.** Every update still runs through the same checked handlers, so results and errors are v3's by construction. `tests/lookahead_test.cpp` compares them on valid, cut and damaged input, and checks which frame each hint is for.
-- **Unvalidated bytes.** The cursor runs ahead of framing checks. It stops before the end of the input, masks the reference into the ring, and reads only pool indices that the book stored. It does not read locates or prices.
-- **No branch on the message type.** Every update has its reference at byte 11. Other frames give a useless hint. The variant below that did branch was slower.
-- **B2** gets the same two hints from the event window.
+- **Hints.** For the frame 2d ahead, v4 prefetches the slot in the order index and the start of the symbol's ladder. For the frame d ahead, it prefetches the order that the slot points to. Default d = 8, at most 31.
+- **Groups of four.** Message types come in close to random order, so a jump on the type is often mispredicted. v4 sorts each frame into one of four kinds (A, D, U and all others) and takes one jump for each group of four frames. 256 handlers cover every combination. Each handler applies its frames one by one, in file order, with every check.
+- **Unvalidated bytes.** The read-ahead runs before the framing checks. It masks the length, so that a group always stays inside the input whatever the length fields say. A length that the mask changes fails its frame's check later. A reference is masked into the ring, and a locate out of range gives no hint.
+- **Same results.** Any frame that is not whole and valid goes to `wire::scan_from`, the plain loop, which names the error. `tests/lookahead_test.cpp` compares results and errors with the plain loop on valid, cut and damaged input, and checks which frame each hint is for.
+- **B2** gets the index and order hints from the event window.
+
+**The first v4 (W4)** had a cursor with the two order hints and a jump for each frame. The table below is from that work.
 
 **What did not work.** Same machine, first 1,199,999,970 bytes of 01302019, median ns/frame of 3 trials, v3 = 23.6 to 23.7. These were development runs and their logs were not kept. Only the first row is a commit on the `w4` branch. The published d=8 result is 19.7 (§7).
 
@@ -105,17 +108,20 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 
 ### 5.6 v5: sharded
 
-`sharded.hpp`. One router thread and S worker threads. Each worker runs an unmodified v4 book on the symbols that hash to it.
+`sharded.hpp`. One router thread, W workers and P partitions of the symbols. Each partition has its own v4 book. P is 2W, or 1 for one worker.
 
-- **Router.** It reads the raw mapping. It checks that a frame is complete, has a locate and fits a 64-byte copy, then copies it into the current 16 KB chunk of its shard. The worker's `scan` checks the tag, the length of the type, the side and the printable byte, so every check runs once. The hash of the locate is fixed and ignores which symbols are busy. Control frames follow their own locate; those with locate 0 go to shard 0.
-- **Ring.** Each shard has a single-producer, single-consumer ring of 64 chunks with one release-store per chunk. An empty chunk ends the run.
-- **Memory.** Each shard gets min(1, 1.5/S) of the configured order and level capacities, and full-size ladders. Every shard keeps a 2^22 reference ring. The first design shrank the rings so that all of them fit the L2 cache, but 2^20 slots cost 0.6 ns and 2^18 cost 1.1 (§7). Peak memory on the headline window is 5.34 GB with S=3, against 5.05 GB for v4. Both include the 4.5 GB file window.
-- **Threads.** The default is S=3 and one router, for the M5's 4 P-cores. The workers ask for `QOS_CLASS_USER_INTERACTIVE`, and so does the router in `bench`. macOS does not let a program check which cores it got.
+- **Router.** It reads the raw mapping. It checks that a frame is complete, has a locate and fits a 64-byte copy, then copies it into the current 64 KB chunk of its partition, which is `locate % P`. The worker's scan checks the tag, the length of the type, the side and the printable byte, so every check runs once. Control frames follow their own locate.
+- **Any worker takes any partition.** The M5 has fast and slow cores, and a fixed split makes the fast ones wait. A partition with chunks and no owner has its bit set in one 64-bit word. A worker clears the bit to become the owner, applies every queued chunk, and gives the partition up when none is left.
+- **Order is kept.** One counter per partition says how many chunks are queued. Only the owner lowers it, after the chunk is applied, and the step to 0 is what ends the ownership. So one partition never has two owners, and its chunks are applied in file order. An earlier version kept this state in two variables, and 77 of 70,268 stress runs ended with a wrong book. The present one had none in 83,612.
+- **Chunks** come from one pool of 512 (32 MB) for all partitions. The router waits when the pool is empty.
+- **Memory.** Each partition gets a share of the configured order and level capacities with headroom for uneven symbols. It holds ladders only for its own symbols, so all partitions together have one ladder per symbol. Each has a 2^22 reference ring.
+- **`ShardRefIndex`** uses `ref >> 2`. The day's references come from streams that each count up by 4. One partition uses few of them, so without the shift nearly every add touches a new cache line.
+- **Threads.** The threads ask for `QOS_CLASS_USER_INTERACTIVE`. macOS does not let a program check which cores it got.
 - **Failure.** A router or worker failure sets a stop flag that ends every wait, and the run is rejected. It does not say which frame failed. v4 on the same bytes does.
-- **Limit.** A reference that is reused in another shard goes unseen. v0 checks for duplicates, and both days have none (A5).
+- **Limit.** A reference that is reused in another partition goes unseen. v0 checks for duplicates, and both days have none (A5).
 
-**Verification** (`verify_sharded.hpp`, `replay --book=v5`). v0 reads a piece of 5,000,000 frames first, then v5 replays it. Every message that a worker decodes is compared, in order, with a separate filter of the file for that shard, controls included, and the filter must end with nothing left. Then all workers have stopped, and each book must pass the structural walk and hold exactly v0's queues for its symbols. The shard digests must add up to v0's. `tests/sharded_test.cpp` does the same on generated traces with 1 to 4 shards and compares the verdict with v4 on cut and damaged input. CI runs it under TSan.
-**Result (S=3):** 0 mismatches on 01302019 (368,366,634 frames, 74 cuts) and 12302019 (268,744,780 frames, 54 cuts). The busiest worker got 5.1% more frames than an equal share on 01302019 and 6.1% more on 12302019.
+**Verification** (`verify_sharded.hpp`, `replay --book=v5`). v0 reads a piece of 5,000,000 frames first, then v5 replays it. Every message that a worker decodes is compared, in order, with a separate filter of the file for that partition, controls included, and the filter must end with nothing left. Then all workers have stopped, and each book must pass the structural walk and hold exactly v0's queues for its symbols. The shard digests must add up to v0's. `tests/sharded_test.cpp` does the same on generated traces with 1 to 16 workers and up to 32 partitions, and compares the verdict with v4 on cut and damaged input. CI runs it under TSan.
+**Result (9 workers, 18 partitions):** 0 mismatches on 01302019 (368,366,634 frames, 74 cuts) and 12302019 (268,744,780 frames, 54 cuts).
 
 ## 6. Verification
 
@@ -252,7 +258,7 @@ tests/ bench/ fuzz/ scripts/ (fetch.sh, mutants.py, crosscheck.py, ladder.sh, ex
 | v2b | Matched | Matched | Zero intercepted calls | — |
 | v3 | Matched at W=1024 | Matched at W=1024 | Zero intercepted calls at W=64 | Both days, §6.8 |
 | v4 | Matched at d=8 | Matched at d=8 | Zero intercepted calls in every `bench` trial | Not run (v3's book) |
-| v5 | Matched at S=3, at cuts (§5.6) | Matched at S=3, at cuts (§5.6) | Zero intercepted calls in every `bench` trial | Not run |
+| v5 | Matched with 9 workers, at cuts (§5.6) | Matched with 9 workers, at cuts (§5.6) | Zero intercepted calls in every `bench` trial | Not run |
 
 ### Milestones
 

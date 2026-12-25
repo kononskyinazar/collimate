@@ -367,7 +367,8 @@ template <class M, class C>
   const std::byte* const p = f + 2;
   if (detail::load_be<u16>(f) != M::length || !detail::side_ok<M>(p) || !detail::printable_ok<M>(p)) [[unlikely]]
     return Step::bad_frame;
-  return static_cast<Step>(consume(detail::Access::make<M>(p)));
+  const M view = detail::Access::make<M>(p);  // an lvalue, as in scan_from
+  return static_cast<Step>(consume(view));
 }
 
 template <class C>
