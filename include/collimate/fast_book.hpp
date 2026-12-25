@@ -194,10 +194,10 @@ class FlatRefIndex {
 // The day's references come from several streams that each count up by 4, so neighbours of
 // one symbol are at least 4 apart. kShift = 2 packs them into fewer cache lines, which pays
 // in a shard, where most slots stay empty.
-template <int kShift>
+template <int kShift, int kBits>
 class BasicRingRefIndex {
  public:
-  explicit BasicRingRefIndex(u32 max_live, int bits = 22)
+  explicit BasicRingRefIndex(u32 max_live, int bits = kBits)
       : ring_(std::size_t(1) << bits), mask_(ring_.size() - 1), spill_(max_live) {}
 
   u32 find(u64 ref, const Order* pool) const noexcept {
@@ -230,8 +230,8 @@ class BasicRingRefIndex {
   u64 mask_;
   FlatRefIndex spill_;
 };
-using RingRefIndex = BasicRingRefIndex<0>;
-using ShardRefIndex = BasicRingRefIndex<2>;
+using RingRefIndex = BasicRingRefIndex<0, 24>;
+using ShardRefIndex = BasicRingRefIndex<2, 22>;  // one per partition, so 4 times smaller
 
 // Price -> level index for both sides of one symbol, 0 = absent.
 template <class L>

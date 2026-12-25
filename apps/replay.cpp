@@ -113,7 +113,7 @@ int diff(wire::Bytes bytes) {
 }
 
 int sharded(wire::Bytes bytes) {
-  constexpr u32 kShards = 3;
+  constexpr u32 kShards = 9;
   const u32 parts = default_partitions(kShards);
   Sharded<ShardBook<DigestSink>, FrameCheck> v5(kShards, parts, [&](u32 p) { return shard_book<DigestSink>(kDayCaps, p, parts); });
   const ShardedReport r = verify_sharded(bytes, kDayCaps.locates, v5, kWalkEvery);
