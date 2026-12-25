@@ -69,13 +69,13 @@ constexpr u32 default_partitions(u32 workers) noexcept {
 }
 
 template <Sink S = NullSink, u32 W = 1024>
-using ShardBook = FastBook<RingRefIndex, DenseLadder<W>, S, ShardLocates>;
+using ShardBook = FastBook<ShardRefIndex, DenseLadder<W>, S, ShardLocates>;
 
 // The empty book of partition p.
 template <Sink S = NullSink>
 ShardBook<S> shard_book(const Caps& day, u32 p, u32 parts) {
   const Caps caps = shard_caps(day, parts);
-  return {caps, RingRefIndex(caps.orders), {}, {p, parts}};
+  return {caps, ShardRefIndex(caps.orders), {}, {p, parts}};
 }
 
 struct NoObserver {

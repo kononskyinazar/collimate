@@ -20,7 +20,7 @@ using Oracle = V3Book<DigestSink, 64>;
 using Small = ShardBook<DigestSink, 64>;
 constexpr Caps caps(u16 locates) { return {kTraceCaps.orders, kTraceCaps.levels, locates, kTraceCaps.levels_per_side}; }
 Oracle oracle(u16 locates) { return Oracle(caps(locates), RingRefIndex(kTraceCaps.orders, 6)); }
-Small small(u16 locates, u32 p, u32 parts) { return Small(caps(locates), RingRefIndex(kTraceCaps.orders, 6), {}, {p, parts}); }
+Small small(u16 locates, u32 p, u32 parts) { return Small(caps(locates), ShardRefIndex(kTraceCaps.orders, 6), {}, {p, parts}); }
 
 // Small chunks, so that the long traces below need more than there are and the router waits.
 template <class Observer = NoObserver>

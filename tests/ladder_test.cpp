@@ -38,7 +38,7 @@ void stress(u64 seed, u32 width) {
       ladder.erase(s, key_of(s, gone->first));
       side.erase(gone);
     } else {
-      const u32 lvl = ladder.find_or_create(s, px, [&] { return ++next_level; });
+      const u32 lvl = ladder.find_or_insert(s, px, ++next_level);
       CHECK_EQ(lvl, side.try_emplace(key_of(s, px), next_level).first->second);
     }
     CHECK(ladder.audit(s));
@@ -62,22 +62,21 @@ int main() {
   DenseLadder<64> l;
   l.reserve(8);
   u32 n = 0;
-  auto make = [&] { return ++n; };
-  (void)l.find_or_create(Side::Bid, 100'000, make);
+  (void)l.find_or_insert(Side::Bid, 100'000, ++n);
   CHECK_EQ(l.recenters(), 1u);
-  (void)l.find_or_create(Side::Bid, 100'700, make);  // 7 ticks better, still inside
-  (void)l.find_or_create(Side::Bid, 100, make);      // far worse, stays in the overflow
-  (void)l.find_or_create(Side::Bid, 100'750, make);  // a sub-penny best does not move it
+  (void)l.find_or_insert(Side::Bid, 100'700, ++n);  // 7 ticks better, still inside
+  (void)l.find_or_insert(Side::Bid, 100, ++n);      // far worse, stays in the overflow
+  (void)l.find_or_insert(Side::Bid, 100'750, ++n);  // a sub-penny best does not move it
   CHECK_EQ(l.recenters(), 1u);
   CHECK_EQ(l.best(Side::Bid), 4u);
-  (void)l.find_or_create(Side::Bid, 900'000, make);
+  (void)l.find_or_insert(Side::Bid, 900'000, ++n);
   CHECK_EQ(l.recenters(), 2u);
   CHECK(l.best(Side::Bid) == 5 && l.find(Side::Bid, 100'000) == 1 && l.audit(Side::Bid));
 
   // A high ask should occupy its slot. A duplicate should not recenter again.
-  for (int i = 0; i < 2; ++i) (void)l.find_or_create(Side::Ask, 4'294'967'200u, make);
+  for (int i = 0; i < 2; ++i) (void)l.find_or_insert(Side::Ask, 4'294'967'200u, ++n);
   CHECK_EQ(l.recenters(), 3u);
-  (void)l.find_or_create(Side::Ask, 4'294'966'300u, make);  // nine ticks better
+  (void)l.find_or_insert(Side::Ask, 4'294'966'300u, ++n);  // nine ticks better
   CHECK_EQ(l.recenters(), 4u);
 
   // Feed the audits deliberately invalid input.
@@ -86,6 +85,6 @@ int main() {
   sorted.merge(2, [] { return SortedSide::Entry{1, 1}; });
   CHECK(!sorted.audit());
   DenseLadder<64> broken;
-  (void)broken.find_or_create(Side::Ask, 6300, [] { return 0u; });  // bit 63 without a level
+  (void)broken.find_or_insert(Side::Ask, 6300, 0);  // bit 63 without a level
   CHECK(!broken.audit(Side::Ask));
 }

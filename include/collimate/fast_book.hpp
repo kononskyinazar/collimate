@@ -55,10 +55,22 @@ class Pool {
   const T& operator[](u32 i) const noexcept { return v_[i]; }
   const T* data() const noexcept { return v_.data(); }
 
+  // The slot that the next alloc returns. At full capacity it is out of range, and alloc aborts.
+  u32 peek() const noexcept { return free_ ? free_ : bump_; }
+  // Takes the peeked slot if used. Does not branch on used.
+  void alloc_if(bool used, const char* what) noexcept {
+    if (free_) [[likely]] {
+      const u32 next = v_[free_].*Link;
+      free_ = used ? next : free_;
+    } else {
+      if (used && bump_ == v_.size()) [[unlikely]] out_of_capacity(what);
+      bump_ += used;
+    }
+  }
   u32 alloc(const char* what) noexcept {
-    if (free_) [[likely]] return std::exchange(free_, v_[free_].*Link);
-    if (bump_ == v_.size()) [[unlikely]] out_of_capacity(what);
-    return bump_++;
+    const u32 i = peek();
+    alloc_if(true, what);
+    return i;
   }
   void free(u32 i) noexcept { v_[i].*Link = std::exchange(free_, i); }
   std::size_t size() const noexcept { return v_.size(); }
@@ -223,9 +235,9 @@ using ShardRefIndex = BasicRingRefIndex<2>;
 
 // Price -> level index for both sides of one symbol, 0 = absent.
 template <class L>
-concept PriceLadder = requires(L& l, const L& cl, Side s, u32 px, u32 n, u32 (*make)()) {
+concept PriceLadder = requires(L& l, const L& cl, Side s, u32 px, u32 n) {
   l.reserve(n);
-  { l.find_or_create(s, px, make) } -> std::same_as<u32>;
+  { l.find_or_insert(s, px, n) } -> std::same_as<u32>;  // n = the level to insert if there is none
   l.erase(s, px);
   { cl.find(s, px) } -> std::same_as<u32>;
   { cl.best(s) } -> std::same_as<u32>;
@@ -241,11 +253,10 @@ class SortedSide {
   };
   void reserve(u32 levels) { v_.reserve(levels); }
   void clear() noexcept { v_.clear(); }
-  template <class Make>
-  u32 find_or_create(u32 key, Make&& make) noexcept {
+  u32 find_or_insert(u32 key, u32 fresh) noexcept {
     const auto i = scan(key);
     if (i != v_.begin() && i[-1].key == key) [[likely]] return i[-1].lvl;
-    return insert_at(i, key, make());
+    return insert_at(i, key, fresh);
   }
   void erase(u32 key) noexcept { v_.erase(scan(key) - 1); }
   u32 find(u32 key) const noexcept {
@@ -308,8 +319,7 @@ class SortedLadder {
   void clear() noexcept {
     for (SortedSide& x : sides_) x.clear();
   }
-  template <class Make>
-  u32 find_or_create(Side s, u32 px, Make&& make) noexcept { return sides_[u8(s)].find_or_create(key_of(s, px), make); }
+  u32 find_or_insert(Side s, u32 px, u32 fresh) noexcept { return sides_[u8(s)].find_or_insert(key_of(s, px), fresh); }
   void erase(Side s, u32 px) noexcept { sides_[u8(s)].erase(key_of(s, px)); }
   u32 find(Side s, u32 px) const noexcept { return sides_[u8(s)].find(key_of(s, px)); }
   u32 best(Side s) const noexcept {
@@ -346,13 +356,12 @@ class DenseLadder {
       h.slot = {};
     }
   }
-  template <class Make>
-  [[gnu::always_inline]] u32 find_or_create(Side s, u32 px, Make&& make) noexcept {
+  // Does not branch on whether the level exists.
+  [[gnu::always_inline]] u32 find_or_insert(Side s, u32 px, u32 fresh) noexcept {
     Half& h = halves_[u8(s)];
     const u32 r = h.slot_of(s, px);
-    if (r >= W) [[unlikely]] return overflow_find_or_create(h, s, px, make);
-    if (const u32 lvl = h.slot[r]) return lvl;
-    const u32 lvl = make();
+    if (r >= W) [[unlikely]] return overflow_find_or_insert(h, s, px, fresh);
+    const u32 old = h.slot[r], lvl = old ? old : fresh;
     h.set(r, lvl);
     return lvl;
   }
@@ -469,9 +478,8 @@ class DenseLadder {
     h.overflow.erase(key_of(s, px));
   }
 
-  template <class Make>
-  [[gnu::noinline]] static u32 overflow_find_or_create(Half& h, Side s, u32 px, Make& make) noexcept {
-    const u32 lvl = h.overflow.find_or_create(key_of(s, px), make);
+  [[gnu::noinline]] static u32 overflow_find_or_insert(Half& h, Side s, u32 px, u32 fresh) noexcept {
+    const u32 lvl = h.overflow.find_or_insert(key_of(s, px), fresh);
     // The side's best left the window. A sub-penny best cannot be a slot, so it stays.
     if (h.overflow_leads(s, h.next(0)) && key_of(s, h.overflow.entries().back().key) % kTick == 0) h.recenter(s);
     return lvl;
@@ -533,27 +541,11 @@ class FastBook {
     return true;
   }
 
-  // Keeps the pool slot. Reuses o.lvl on same-price replace; frees solo old_lvl before place.
+  // Keeps the pool slot.
   [[nodiscard]] bool replace(u16 loc, u64 old_ref, u64 new_ref, u32 qty, u32 px) noexcept {
     const u32 i = refs_.take(old_ref, orders_.data());
     if (!owns(i, loc, 1) | (qty == 0) | (new_ref == old_ref)) [[unlikely]] return false;
     const Order o = orders_[i];
-    if (px == o.price) [[unlikely]] {
-      Level& L = levels_[o.lvl];
-      sink_.on_delta({o.ref, o.price, o.qty, 0, o.loc, o.side});
-      if ((o.prev | o.next) == 0) {
-        orders_[i] = {new_ref, qty, o.lvl, 0, 0, px, loc, o.side};
-        L.head = L.tail = i;
-        L.qty = qty;
-      } else {
-        unlink_links(o, L);
-        if (L.qty + qty < qty) [[unlikely]] return false;
-        insert_in_level(i, o.lvl, L, new_ref, qty, px, loc, o.side);
-      }
-      if (!refs_.insert(new_ref, i, orders_.data())) [[unlikely]] return false;
-      sink_.on_delta({new_ref, px, 0, qty, loc, o.side});
-      return true;
-    }
     remove_order(o);
     return place(i, loc, new_ref, o.side, qty, px);
   }
@@ -616,6 +608,8 @@ class FastBook {
         });
         if (!prev_lvl) ok = ok && ladders_[at].best(s) == 0;
       }
+    // place() relies on this.
+    for (u32 lvl = 1; lvl < levels_.size(); ++lvl) ok = ok && (live_levels[lvl] || (levels_[lvl].tail | levels_[lvl].qty) == 0);
     return ok && refs_.count() == n_orders && orders_.partitioned(std::move(live_orders)) &&
            levels_.partitioned(std::move(live_levels));
   }
@@ -655,60 +649,49 @@ class FastBook {
     return (o.loc == loc) & (n - 1u < o.qty);
   }
 
-  // Inserts slot i at its ascending-ref position in an existing level (SPEC §5.2), usually the tail.
-  void insert_in_level(u32 i, u32 lvl, Level& L, u64 ref, u32 qty, u32 px, u16 loc, Side s) noexcept {
+  // Inserts slot i at its ascending-ref position (SPEC §5.2), usually the tail. A free level has no
+  // tail and no quantity, so a new level takes the same path as an old one, without a branch.
+  // Inlined, because add runs it on 44% of all frames.
+  [[gnu::always_inline]] bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
+    const u32 fresh = levels_.peek();
+    const u32 lvl = ladder(loc).find_or_insert(s, px, fresh);
+    levels_.alloc_if(lvl == fresh, "level");
+    Level& L = levels_[lvl];
+    if (L.qty + qty < qty) [[unlikely]] return false;
+    L.price = px;
+    L.qty += qty;
     u32 prev = L.tail;
-    if (prev && orders_[prev].ref <= ref) [[likely]] {
+    if (orders_[prev].ref <= ref) [[likely]] {
       orders_[i] = {ref, qty, lvl, prev, 0, px, loc, s};
-      orders_[prev].next = i;
+      u32* const before[]{&L.head, &orders_[prev].next};
+      *before[prev != 0] = i;
       L.tail = i;
-    } else [[unlikely]] {
+    } else {
       while (prev && orders_[prev].ref > ref) prev = orders_[prev].prev;
       const u32 next = prev ? orders_[prev].next : L.head;
       orders_[i] = {ref, qty, lvl, prev, next, px, loc, s};
       (prev ? orders_[prev].next : L.head) = i;
       (next ? orders_[next].prev : L.tail) = i;
     }
-    L.qty += qty;
-  }
-
-  bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
-    bool created = false;
-    const u32 lvl = ladder(loc).find_or_create(s, px, [&] {
-      created = true;
-      const u32 l = levels_.alloc("level");
-      levels_[l] = {i, i, px, qty};
-      return l;
-    });
-    if (created) {
-      orders_[i] = {ref, qty, lvl, 0, 0, px, loc, s};
-    } else {
-      Level& L = levels_[lvl];
-      if (L.qty + qty < qty) [[unlikely]] return false;
-      insert_in_level(i, lvl, L, ref, qty, px, loc, s);
-    }
     if (!refs_.insert(ref, i, orders_.data())) [[unlikely]] return false;
     sink_.on_delta({ref, px, 0, qty, loc, s});
     return true;
   }
 
-  void unlink_links(const Order& o, Level& L) noexcept {
+  // o is a copy, because its slot may already be free.
+  [[gnu::always_inline]] void remove_order(const Order& o) noexcept {
+    sink_.on_delta({o.ref, o.price, o.qty, 0, o.loc, o.side});
     // Picks an address instead of branching, which is 4% faster in v4 (SPEC §7).
+    Level& L = levels_[o.lvl];
     u32* const before[]{&L.head, &orders_[o.prev].next};
     u32* const after[]{&L.tail, &orders_[o.next].prev};
     *before[o.prev != 0] = o.next;
     *after[o.next != 0] = o.prev;
     L.qty -= o.qty;
-  }
-
-  void remove_order(const Order& o) noexcept {
-    sink_.on_delta({o.ref, o.price, o.qty, 0, o.loc, o.side});
     if ((o.prev | o.next) == 0) {
       ladder(o.loc).erase(o.side, o.price);
       levels_.free(o.lvl);
-      return;
     }
-    unlink_links(o, levels_[o.lvl]);
   }
 
   bool reduce(u16 loc, u64 ref, u32 n, auto&& before) noexcept {

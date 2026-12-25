@@ -104,6 +104,15 @@ int main() {
   CHECK(v2_aborts({3, 2, 2, 3}, 4));  // levels
   CHECK(v2_aborts({3, 3, 2, 2}, 4));  // levels on one side
   CHECK(v2_aborts({3, 3, 2, 3}, 2));  // reference index
+  // With every level in use, an old level still takes orders. A freed one can be used again.
+  CHECK(!aborts([] { return add_bids(V2Book<>({3, 1, 2, 3}, FlatRefIndex(4)), {100, 100, 100}); }));
+  CHECK(!aborts([] {
+    V3Book<NullSink, 64> book({3, 1, 2, 3}, RingRefIndex(9, 6));
+    return book.add(1, 1, Side::Bid, 5, 100) && book.add(1, 2, Side::Bid, 5, 100) && book.replace(1, 1, 3, 7, 100) &&
+           book.consistent() && book.del(1, 2) && book.replace(1, 3, 4, 7, 200) && book.consistent() &&
+           book.replace(1, 4, 5, 9, 200) && book.consistent() && book.del(1, 5) && book.consistent() &&
+           book.add(1, 6, Side::Ask, 2, 300) && book.level(1, Side::Ask, 300) == LevelView{2, 6, 6} && book.consistent();
+  }));
 
   CHECK(!v3_aborts(3, {1, 2, 3}));
   CHECK(v3_aborts(2, {1, 2, 3}));  // sub-penny levels go to the overflow
