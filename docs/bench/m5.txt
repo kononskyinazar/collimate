@@ -1,266 +1,338 @@
-# 2026-12-25 11:04
+# 2026-12-25 13:32
 # Darwin 25.6.0 arm64
 # Apple M5
 # Now drawing from 'Battery Power'
 # lowpowermode 0
-# load averages: 1.58 1.64 1.64
+# load averages: 1.85 3.53 3.62
 # bench b1
-run	b1	book	-	depth	-	digest	0	frames	147387197	updates	145599420
+run	b1	book	-	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	4.398	648	0	0
-2	ok	4.405	649	0	0
-3	ok	4.412	650	0	0
-4	ok	4.416	650	0	0
-5	ok	4.426	652	0	0
-summary	median	4.412	min	4.398	max	4.426	ns_per_frame
-peak_rss_bytes	4501700608
+1	ok	4.500	663	0	0
+2	ok	4.507	664	0	0
+3	ok	4.494	662	0	0
+4	ok	4.500	663	0	0
+5	ok	4.538	668	0	0
+summary	median	4.500	min	4.494	max	4.538	ns_per_frame
+peak_rss_bytes	4501684224
 
 # bench b3 --book=v4
-run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420
+run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	18.246	2689	1	0
-2	ok	18.274	2693	0	0
-3	ok	18.248	2689	0	0
-4	ok	18.404	2712	0	0
-5	ok	18.279	2694	0	0
-summary	median	18.274	min	18.246	max	18.404	ns_per_frame
+1	ok	17.695	2608	1	0
+2	ok	17.649	2601	0	0
+3	ok	17.669	2604	0	0
+4	ok	17.706	2609	0	0
+5	ok	17.690	2607	0	0
+summary	median	17.690	min	17.649	max	17.706	ns_per_frame
 peak_rss_bytes	5049417728
 recenters	56691
 
 # bench b3 --book=v3
-run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420
+run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	22.808	3361	1	0
-2	ok	22.801	3360	0	0
-3	ok	22.828	3364	0	0
-4	ok	22.901	3375	0	0
-5	ok	22.827	3364	0	0
-summary	median	22.827	min	22.801	max	22.901	ns_per_frame
-peak_rss_bytes	5049401344
+1	ok	21.378	3150	1	0
+2	ok	21.208	3125	0	0
+3	ok	21.184	3122	0	0
+4	ok	21.178	3121	0	0
+5	ok	21.175	3121	0	0
+summary	median	21.184	min	21.175	max	21.378	ns_per_frame
+peak_rss_bytes	5049417728
 recenters	56691
 
 # bench b3 --book=v2b
-run	b3	book	v2b	depth	-	digest	0	frames	147387197	updates	145599420
+run	b3	book	v2b	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	32.050	4723	1	0
-2	ok	32.135	4736	0	0
-3	ok	32.157	4739	0	0
-4	ok	32.039	4722	0	0
-5	ok	32.133	4736	0	0
-summary	median	32.133	min	32.039	max	32.157	ns_per_frame
+1	ok	30.019	4424	1	0
+2	ok	29.982	4419	0	0
+3	ok	29.937	4412	0	0
+4	ok	29.931	4411	0	0
+5	ok	29.940	4412	0	0
+summary	median	29.940	min	29.931	max	30.019	ns_per_frame
 peak_rss_bytes	4967923712
 
 # bench b3 --book=v2
-run	b3	book	v2	depth	-	digest	0	frames	147387197	updates	145599420
+run	b3	book	v2	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	41.354	6095	1	0
-2	ok	41.456	6110	0	0
-3	ok	41.347	6094	0	0
-4	ok	41.452	6109	0	0
-5	ok	41.413	6103	0	0
-summary	median	41.413	min	41.347	max	41.456	ns_per_frame
-peak_rss_bytes	4951113728
+1	ok	39.090	5761	1	0
+2	ok	39.236	5782	0	0
+3	ok	39.264	5787	0	0
+4	ok	39.193	5776	0	0
+5	ok	39.099	5762	0	0
+summary	median	39.193	min	39.090	max	39.264	ns_per_frame
+peak_rss_bytes	4951146496
 
 # bench b3 --book=v1
-run	b3	book	v1	depth	-	digest	0	frames	147387197	updates	145599420
+run	b3	book	v1	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	101.289	14928	3	77658680
-2	ok	101.589	14972	1	77658680
-3	ok	101.076	14897	0	77658680
-4	ok	100.859	14865	0	77658680
-5	ok	101.035	14891	0	77658680
-summary	median	101.076	min	100.859	max	101.589	ns_per_frame
-peak_rss_bytes	4956094464
+1	ok	99.760	14703	2	77658680
+2	ok	100.059	14747	1	77658680
+3	ok	99.907	14725	0	77658680
+4	ok	99.927	14728	0	77658680
+5	ok	100.105	14754	0	77658680
+summary	median	99.927	min	99.760	max	100.105	ns_per_frame
+peak_rss_bytes	4956078080
 
 # bench b3 --book=v0
-run	b3	book	v0	depth	-	digest	0	frames	147387197	updates	145599420
+run	b3	book	v0	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	216.529	31913	611	180436781
-2	ok	216.742	31945	605	180436781
-3	ok	216.828	31957	4	180436781
-4	ok	217.348	32034	2	180436781
-5	ok	217.032	31987	0	180436781
-summary	median	216.828	min	216.529	max	217.348	ns_per_frame
+1	ok	218.136	32150	609	180436781
+2	ok	218.256	32168	605	180436781
+3	ok	219.178	32304	5	180436781
+4	ok	218.112	32147	1	180436781
+5	ok	218.362	32183	1	180436781
+summary	median	218.256	min	218.112	max	219.178	ns_per_frame
 peak_rss_bytes	4715937792
 
 # bench b3 --book=v3
-run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420
+run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	22.762	3354	1	0
-2	ok	22.670	3341	0	0
-3	ok	22.776	3356	0	0
-4	ok	22.630	3335	0	0
-5	ok	22.616	3333	0	0
-summary	median	22.670	min	22.616	max	22.776	ns_per_frame
+1	ok	21.266	3134	1	0
+2	ok	21.449	3161	0	0
+3	ok	21.286	3137	0	0
+4	ok	21.280	3136	0	0
+5	ok	21.493	3167	0	0
+summary	median	21.286	min	21.266	max	21.493	ns_per_frame
 peak_rss_bytes	5049417728
 recenters	56691
 
 # bench b3 --book=v4
-run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420
+run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	18.177	2679	1	0
-2	ok	18.234	2687	0	0
-3	ok	18.083	2665	0	0
-4	ok	18.127	2671	0	0
-5	ok	18.116	2670	0	0
-summary	median	18.127	min	18.083	max	18.234	ns_per_frame
-peak_rss_bytes	5049417728
+1	ok	17.143	2526	1	0
+2	ok	17.281	2547	0	0
+3	ok	17.220	2538	0	0
+4	ok	17.169	2530	0	0
+5	ok	17.164	2529	0	0
+summary	median	17.169	min	17.143	max	17.281	ns_per_frame
+peak_rss_bytes	5049401344
 recenters	56691
 
 # bench b3 --book=v4 --digest
-run	b3	book	v4	depth	8	digest	1	frames	147387197	updates	145599420
+run	b3	book	v4	depth	8	digest	1	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	19.000	2800	0	0
-2	ok	19.031	2804	0	0
-3	ok	19.011	2802	0	0
-4	ok	19.030	2804	0	0
-5	ok	19.060	2809	0	0
-summary	median	19.030	min	19.000	max	19.060	ns_per_frame
+1	ok	18.162	2676	0	0
+2	ok	18.198	2682	0	0
+3	ok	18.270	2692	0	0
+4	ok	18.170	2678	0	0
+5	ok	18.224	2685	0	0
+summary	median	18.198	min	18.162	max	18.270	ns_per_frame
 peak_rss_bytes	5049368576
 recenters	56691
 
 # bench b3 --book=v3 --tails
-run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420
+run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	22.868	3370	1	0
-2	ok	22.774	3356	0	0
-3	ok	22.766	3355	0	0
-4	ok	22.903	3375	0	0
-5	ok	22.764	3355	0	0
-summary	median	22.774	min	22.764	max	22.903	ns_per_frame
-batch_of_64_ns	p50	1416	p99	2916	p99.9	10041	max	54750	batches	11514620
-peak_rss_bytes	5202378752
+1	ok	21.484	3166	1	0
+2	ok	21.431	3158	0	0
+3	ok	21.483	3166	0	0
+4	ok	21.359	3148	0	0
+5	ok	21.686	3196	0	0
+summary	median	21.483	min	21.359	max	21.686	ns_per_frame
+batch_of_64_ns	p50	1333	p99	2833	p99.9	10083	max	82375	batches	11514620
+peak_rss_bytes	5202345984
 recenters	56691
 
 # bench b3 --book=v4 --tails
-run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420
+run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	18.267	2692	1	0
-2	ok	18.235	2687	0	0
-3	ok	18.251	2690	0	0
-4	ok	18.242	2688	0	0
-5	ok	18.274	2693	0	0
-summary	median	18.251	min	18.235	max	18.274	ns_per_frame
-batch_of_64_ns	p50	1083	p99	2458	p99.9	8833	max	45500	batches	11514620
+1	ok	17.420	2567	1	0
+2	ok	17.359	2558	0	0
+3	ok	17.379	2561	0	0
+4	ok	17.310	2551	0	0
+5	ok	17.360	2558	0	0
+summary	median	17.360	min	17.310	max	17.420	ns_per_frame
+batch_of_64_ns	p50	1041	p99	2416	p99.9	8833	max	50625	batches	11514620
 peak_rss_bytes	5202378752
 recenters	56691
 
+# bench b4 --shards=1
+run	b4	book	v5	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	19.279	2841	1	0
+2	ok	19.369	2854	0	0
+3	ok	19.415	2861	0	0
+4	ok	19.543	2880	0	0
+5	ok	19.483	2871	0	0
+summary	median	19.415	min	19.279	max	19.543	ns_per_frame
+peak_rss_bytes	5050515456
+threads	2	frames_per_worker	147387197
+
+# bench b4 --shards=2
+run	b4	book	v5	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	10.240	1509	1	0
+2	ok	10.330	1522	0	0
+3	ok	10.913	1608	0	0
+4	ok	11.306	1666	0	0
+5	ok	11.135	1641	0	0
+summary	median	10.913	min	10.240	max	11.306	ns_per_frame
+peak_rss_bytes	5204033536
+threads	3	frames_per_worker	73797331	73589866
+
+# bench b4 --shards=3
+run	b4	book	v5	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	8.580	1264	1	0
+2	ok	9.133	1346	0	0
+3	ok	9.163	1350	0	0
+4	ok	9.012	1328	0	0
+5	ok	9.078	1337	0	0
+summary	median	9.078	min	8.580	max	9.163	ns_per_frame
+peak_rss_bytes	5344690176
+threads	4	frames_per_worker	51576809	47653320	48157068
+
+# bench b4 --shards=4
+run	b4	book	v5	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	8.248	1215	1	0
+2	ok	8.390	1236	0	0
+3	ok	8.278	1220	0	0
+4	ok	8.132	1198	0	0
+5	ok	8.199	1208	0	0
+summary	median	8.248	min	8.132	max	8.390	ns_per_frame
+peak_rss_bytes	5418270720
+threads	5	frames_per_worker	39764050	34033281	36332704	37257162
+
+# bench b4 --shards=6
+run	b4	book	v5	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	7.326	1079	1	0
+2	ok	7.344	1082	0	0
+3	ok	6.949	1024	0	0
+4	ok	6.800	1002	0	0
+5	ok	6.983	1029	0	0
+summary	median	6.983	min	6.800	max	7.344	ns_per_frame
+peak_rss_bytes	5666045952
+threads	7	frames_per_worker	27165958	24410851	22220522	25432798	23362689	24794379
+
+# bench b4 --shards=3
+run	b4	book	v5	depth	8	digest	0	frames	147387197	updates	145599420	bytes	4499999989	hash	e2e22fb2b311a9a8
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	10.693	1576	1	0
+2	ok	10.290	1516	0	0
+3	ok	10.206	1504	0	0
+4	ok	10.158	1497	0	0
+5	ok	10.474	1543	0	0
+summary	median	10.290	min	10.158	max	10.693	ns_per_frame
+peak_rss_bytes	5344690176
+threads	4	frames_per_worker	51576809	47653320	48157068
+
 # bench b2 --book=v2b
-run	b2	book	v2b	depth	-	digest	0	frames	38493820	updates	37086847
+run	b2	book	v2b	depth	-	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_update	ms	minor_faults	allocations
-1	ok	33.701	1249	2959	0
-2	ok	33.278	1234	12	0
-3	ok	33.238	1232	0	0
-4	ok	33.308	1235	0	0
-5	ok	33.280	1234	0	0
-summary	median	33.280	min	33.238	max	33.701	ns_per_update
-peak_rss_bytes	2854551552
+1	ok	31.680	1174	1	0
+2	ok	31.611	1172	0	0
+3	ok	31.481	1167	0	0
+4	ok	31.606	1172	0	0
+5	ok	31.583	1171	0	0
+summary	median	31.606	min	31.481	max	31.680	ns_per_update
+peak_rss_bytes	2854682624
 
 # bench b2 --book=v3
-run	b2	book	v3	depth	-	digest	0	frames	38493820	updates	37086847
+run	b2	book	v3	depth	-	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_update	ms	minor_faults	allocations
-1	ok	23.812	883	1	0
-2	ok	23.793	882	0	0
-3	ok	23.779	881	0	0
-4	ok	24.108	894	0	0
-5	ok	23.912	886	0	0
-summary	median	23.812	min	23.779	max	24.108	ns_per_update
+1	ok	22.989	852	1	0
+2	ok	23.287	863	0	0
+3	ok	23.506	871	0	0
+4	ok	23.733	880	0	0
+5	ok	23.250	862	0	0
+summary	median	23.287	min	22.989	max	23.733	ns_per_update
 peak_rss_bytes	2936127488
 recenters	54217
 
 # bench b2 --book=v4
-run	b2	book	v4	depth	8	digest	0	frames	38493820	updates	37086847
+run	b2	book	v4	depth	8	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_update	ms	minor_faults	allocations
-1	ok	18.834	698	1	0
-2	ok	18.842	698	0	0
-3	ok	18.811	697	0	0
-4	ok	18.754	695	0	0
-5	ok	18.884	700	0	0
-summary	median	18.834	min	18.754	max	18.884	ns_per_update
-peak_rss_bytes	2936143872
+1	ok	18.384	681	1	0
+2	ok	18.417	683	0	0
+3	ok	19.024	705	0	0
+4	ok	19.703	730	0	0
+5	ok	19.543	724	0	0
+summary	median	19.024	min	18.384	max	19.703	ns_per_update
+peak_rss_bytes	2936127488
 recenters	54217
 
 # bench b3 --book=v4 --depth=0
-run	b3	book	v4	depth	0	digest	0	frames	38493820	updates	37086847
+run	b3	book	v4	depth	0	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	26.475	1019	1	0
-2	ok	26.460	1018	0	0
-3	ok	26.461	1018	0	0
-4	ok	26.462	1018	0	0
-5	ok	26.443	1017	0	0
-summary	median	26.461	min	26.443	max	26.475	ns_per_frame
+1	ok	25.660	987	1	0
+2	ok	25.805	993	0	0
+3	ok	25.914	997	0	0
+4	ok	25.898	996	0	0
+5	ok	26.034	1002	0	0
+summary	median	25.898	min	25.660	max	26.034	ns_per_frame
 peak_rss_bytes	1749319680
 recenters	54217
 
 # bench b3 --book=v4 --depth=1
-run	b3	book	v4	depth	1	digest	0	frames	38493820	updates	37086847
+run	b3	book	v4	depth	1	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	23.033	886	1	0
-2	ok	23.041	886	0	0
-3	ok	23.072	888	0	0
-4	ok	23.080	888	0	0
-5	ok	23.072	888	0	0
-summary	median	23.072	min	23.033	max	23.080	ns_per_frame
+1	ok	22.967	884	1	0
+2	ok	23.035	886	0	0
+3	ok	23.179	892	0	0
+4	ok	24.347	937	0	0
+5	ok	23.922	920	0	0
+summary	median	23.179	min	22.967	max	24.347	ns_per_frame
 peak_rss_bytes	1749319680
 recenters	54217
 
 # bench b3 --book=v4 --depth=2
-run	b3	book	v4	depth	2	digest	0	frames	38493820	updates	37086847
+run	b3	book	v4	depth	2	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	21.595	831	1	0
-2	ok	21.771	838	0	0
-3	ok	21.598	831	0	0
-4	ok	21.690	834	0	0
-5	ok	21.591	831	0	0
-summary	median	21.598	min	21.591	max	21.771	ns_per_frame
+1	ok	21.520	828	1	0
+2	ok	21.599	831	0	0
+3	ok	21.627	832	0	0
+4	ok	21.580	830	0	0
+5	ok	21.767	837	0	0
+summary	median	21.599	min	21.520	max	21.767	ns_per_frame
 peak_rss_bytes	1749319680
 recenters	54217
 
 # bench b3 --book=v4 --depth=4
-run	b3	book	v4	depth	4	digest	0	frames	38493820	updates	37086847
+run	b3	book	v4	depth	4	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	20.218	778	1	0
-2	ok	20.228	778	0	0
-3	ok	20.250	779	0	0
-4	ok	20.277	780	0	0
-5	ok	20.251	779	0	0
-summary	median	20.250	min	20.218	max	20.277	ns_per_frame
-peak_rss_bytes	1749336064
+1	ok	20.303	781	1	0
+2	ok	20.347	783	0	0
+3	ok	20.289	781	0	0
+4	ok	20.320	782	0	0
+5	ok	20.374	784	0	0
+summary	median	20.320	min	20.289	max	20.374	ns_per_frame
+peak_rss_bytes	1749319680
 recenters	54217
 
 # bench b3 --book=v4 --depth=8
-run	b3	book	v4	depth	8	digest	0	frames	38493820	updates	37086847
+run	b3	book	v4	depth	8	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	19.751	760	1	0
-2	ok	19.559	752	0	0
-3	ok	19.523	751	0	0
-4	ok	19.863	764	0	0
-5	ok	19.599	754	0	0
-summary	median	19.599	min	19.523	max	19.863	ns_per_frame
+1	ok	19.717	758	1	0
+2	ok	19.748	760	0	0
+3	ok	19.837	763	0	0
+4	ok	19.583	753	0	0
+5	ok	19.674	757	0	0
+summary	median	19.717	min	19.583	max	19.837	ns_per_frame
 peak_rss_bytes	1749319680
 recenters	54217
 
 # bench b3 --book=v4 --depth=16
-run	b3	book	v4	depth	16	digest	0	frames	38493820	updates	37086847
+run	b3	book	v4	depth	16	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	19.524	751	1	0
-2	ok	19.534	751	0	0
-3	ok	19.512	751	0	0
-4	ok	19.500	750	0	0
-5	ok	19.601	754	0	0
-summary	median	19.524	min	19.500	max	19.601	ns_per_frame
+1	ok	19.574	753	1	0
+2	ok	19.619	755	0	0
+3	ok	19.566	753	0	0
+4	ok	19.579	753	0	0
+5	ok	19.523	751	0	0
+summary	median	19.574	min	19.523	max	19.619	ns_per_frame
 peak_rss_bytes	1749319680
 recenters	54217
 
 # bench b3 --book=v4 --depth=31
-run	b3	book	v4	depth	31	digest	0	frames	38493820	updates	37086847
+run	b3	book	v4	depth	31	digest	0	frames	38493820	updates	37086847	bytes	1199999970	hash	a25111f953089e97
 trial	result	ns_per_frame	ms	minor_faults	allocations
-1	ok	19.628	755	1	0
-2	ok	19.619	755	0	0
-3	ok	19.703	758	0	0
-4	ok	19.635	755	0	0
-5	ok	19.620	755	0	0
-summary	median	19.628	min	19.619	max	19.703	ns_per_frame
+1	ok	19.579	753	1	0
+2	ok	19.635	755	0	0
+3	ok	19.648	756	0	0
+4	ok	19.596	754	0	0
+5	ok	19.558	752	0	0
+summary	median	19.596	min	19.558	max	19.648	ns_per_frame
 peak_rss_bytes	1749319680
 recenters	54217
 
