@@ -44,6 +44,6 @@
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
-    { "name": "tsan", "configurePreset": "tsan", "filter": { "include": { "name": "^(sharded_test|replay_cli)$" } }, "output": { "outputOnFailure": true } }
+    { "name": "tsan", "configurePreset": "tsan", "filter": { "include": { "name": "^sharded_test$" } }, "output": { "outputOnFailure": true } }
   ]
 }

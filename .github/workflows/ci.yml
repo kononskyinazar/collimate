@@ -31,7 +31,7 @@ jobs:
       - run: cmake --build --preset dev
       - run: ctest --preset dev
 
-  # Only v5 has threads.
+  # Only v5 has threads. replay_cli needs up to 15 GB under TSan, so it is not in this preset.
   clang-tsan:
     runs-on: ubuntu-24.04
     steps:
@@ -40,7 +40,7 @@ jobs:
       - run: >
           cmake --preset tsan -DCMAKE_CXX_COMPILER=clang++-18
           -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++
-      - run: cmake --build --preset tsan --target sharded_test replay
+      - run: cmake --build --preset tsan --target sharded_test
       - run: ctest --preset tsan
 
   fuzz-smoke:
