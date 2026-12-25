@@ -53,6 +53,11 @@ foreach(src IN LISTS COLLIMATE_APPS)
   add_executable(${name} ${src})
   target_link_libraries(${name} PRIVATE collimate)
 endforeach()
+if(NOT COLLIMATE_SANITIZE)  # bench counts allocations, like alloc_test
+  add_executable(bench ${PROJECT_SOURCE_DIR}/bench/bench.cpp)
+  target_link_libraries(bench PRIVATE collimate)
+  add_test(NAME bench_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/bench_cli.sh $<TARGET_FILE:bench>)
+endif()
 add_test(NAME stats_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/stats_cli.sh $<TARGET_FILE:stats>)
 add_test(NAME replay_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/replay_cli.sh $<TARGET_FILE:replay>)
 

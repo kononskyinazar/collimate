@@ -4,7 +4,6 @@
 #error "kperf_gate_mac's calibrated kernels are arm64 assembly"
 #endif
 
-#include <mach/mach_time.h>
 #include <pthread.h>
 #include <unistd.h>
 
@@ -18,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "collimate/measure.hpp"
 #include "collimate/pmu_mac.hpp"
 
 using namespace collimate;
@@ -85,8 +85,6 @@ void print_error(const char* what, const pmu::Error& e) {
               e.detail.empty() ? "" : " ", e.detail.c_str());
 }
 
-mach_timebase_info_data_t tb{};
-
 struct Sample {
   u64 ns;
   Counts d;
@@ -105,9 +103,9 @@ Sample measure(const pmu::Session* s, F&& work, const Counts& overhead = {}) {
   std::array<Sample, 3> x;
   for (Sample& r : x) {
     const Counts before = read();
-    const u64 start = mach_absolute_time();
+    const u64 start = ticks();
     work();
-    r.ns = (mach_absolute_time() - start) * tb.numer / tb.denom;
+    r.ns = ticks_to_ns(ticks() - start);
     r.d = read();
     for (std::size_t e = 0; e < pmu::event_count; ++e) r.d[e] -= before[e];
   }
@@ -121,12 +119,6 @@ Sample measure(const pmu::Session* s, F&& work, const Counts& overhead = {}) {
     m.d[e] = count > overhead[e] ? count - overhead[e] : 0;
   }
   return m;
-}
-
-std::string milli(u64 num, u64 den) {
-  if (den == 0) return "n/a";
-  const u64 m = num * 1000 / den;
-  return std::format("{}.{:03}", m / 1000, m % 1000);
 }
 
 struct Row {
@@ -233,9 +225,8 @@ int run(const pmu::Session* s) {
 }  // namespace
 
 int main(int, char** argv) {
-  mach_timebase_info(&tb);
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-  std::printf("euid=%u timebase=%u/%u ns/tick\n", geteuid(), tb.numer, tb.denom);
+  std::printf("euid=%u\n", geteuid());
 
   pmu::Session session;
   if (auto r = session.open(); !r) {

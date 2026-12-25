@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "collimate/book.hpp"
+#include "collimate/event.hpp"
 #include "collimate/sinks.hpp"
 #include "collimate/types.hpp"
 
@@ -26,6 +27,9 @@ namespace collimate {
 
 // Smaller key = better price on both sides. Its own inverse.
 constexpr u32 key_of(Side s, u32 x) noexcept { return x ^ (u32(s) - 1u); }
+
+// Loads a line that the book will soon write.
+inline void prefetch(const void* p) noexcept { __builtin_prefetch(p, 1); }
 
 struct alignas(32) Order {
   u64 ref;
@@ -61,6 +65,12 @@ class Pool {
   }
   void free(u32 i) noexcept { v_[i].*Link = std::exchange(free_, i); }
   std::size_t size() const noexcept { return v_.size(); }
+  // Back to a new pool. The memory stays resident.
+  void clear() noexcept {
+    std::ranges::fill(v_, T{});
+    free_ = 0;
+    bump_ = 1;
+  }
   // Audit only. True if every slot handed out so far is either flagged in live
   // or on the free list, and none is both.
   bool partitioned(std::vector<bool> live) const {
@@ -103,6 +113,7 @@ class StdRefIndex {
     return i;
   }
   std::size_t count() const noexcept { return m_.size(); }
+  void clear() noexcept { m_.clear(); }
 
  private:
   std::unordered_map<u64, u32> m_;
@@ -146,6 +157,11 @@ class FlatRefIndex {
   std::size_t count() const noexcept {
     return std::size_t(std::ranges::count_if(t_, [](Slot s) { return s.idx != 0; }));
   }
+  void clear() noexcept {
+    std::ranges::fill(t_, Slot{});
+    live_ = 0;
+  }
+  void prefetch(u64 ref) const noexcept { collimate::prefetch(&t_[home(u32(ref))]); }
 
  private:
   struct Slot {
@@ -190,6 +206,15 @@ class RingRefIndex {
   std::size_t count() const noexcept {
     return ring_.size() - std::size_t(std::ranges::count(ring_, 0u)) + spill_.count();
   }
+  void clear() noexcept {
+    std::ranges::fill(ring_, 0u);
+    spill_.clear();
+  }
+
+  void prefetch(u64 ref) const noexcept { collimate::prefetch(&ring_[ref & mask_]); }
+  void prefetch_spill(u64 ref) const noexcept { spill_.prefetch(ref); }
+  // The order in ref's ring slot, which may be another order. 0 = empty.
+  u32 peek(u64 ref) const noexcept { return ring_[ref & mask_]; }
 
  private:
   std::vector<u32> ring_;
@@ -216,6 +241,7 @@ class SortedSide {
     u32 key, lvl;
   };
   void reserve(u32 levels) { v_.reserve(levels); }
+  void clear() noexcept { v_.clear(); }
   template <class Make>
   u32 find_or_create(u32 key, Make&& make) noexcept {
     const auto i = scan(key);
@@ -269,6 +295,9 @@ class SortedLadder {
   void reserve(u32 levels_per_side) {
     for (SortedSide& x : sides_) x.reserve(levels_per_side);
   }
+  void clear() noexcept {
+    for (SortedSide& x : sides_) x.clear();
+  }
   template <class Make>
   u32 find_or_create(Side s, u32 px, Make&& make) noexcept { return sides_[u8(s)].find_or_create(key_of(s, px), make); }
   void erase(Side s, u32 px) noexcept { sides_[u8(s)].erase(key_of(s, px)); }
@@ -297,6 +326,25 @@ class DenseLadder {
  public:
   void reserve(u32 levels_per_side) {
     for (Half& h : halves_) h.overflow.reserve(levels_per_side);
+  }
+  void clear() noexcept {
+    for (Half& h : halves_) {
+      h.overflow.clear();
+      h.anchor = h.recenters = 0;
+      h.summary = 0;
+      h.bits = {};
+      h.slot = {};
+    }
+  }
+  // Hints for v4. A price outside the window gets none.
+  void prefetch(Side s, u32 px) const noexcept {
+    const Half& h = halves_[u8(s)];
+    if (const u32 r = h.slot_of(s, px); r < W) [[likely]] collimate::prefetch(&h.slot[r]);
+  }
+  u32 peek(Side s, u32 px) const noexcept {
+    const Half& h = halves_[u8(s)];
+    const u32 r = h.slot_of(s, px);
+    return r < W ? h.slot[r] : 0;
   }
   template <class Make>
   u32 find_or_create(Side s, u32 px, Make&& make) noexcept {
@@ -546,6 +594,46 @@ class FastBook {
       }
     return ok && refs_.count() == n_orders && orders_.partitioned(std::move(live_orders)) &&
            levels_.partitioned(std::move(live_levels));
+  }
+
+  // Back to a new book. The memory stays resident, and the sink is untouched.
+  void clear() noexcept {
+    orders_.clear();
+    levels_.clear();
+    refs_.clear();
+    for (Ladder& l : ladders_) l.clear();
+  }
+
+  // v4 prefetch stages (SPEC §5.5), run in this order before apply(e). Each reads
+  // what the stage before it loaded. They are hints: they change nothing, they accept
+  // any event, valid or not, and apply() looks everything up again.
+  void prefetch_index(const Event& e) const noexcept {
+    refs_.prefetch(e.ref);
+    if (e.tag == 'U') refs_.prefetch(e.aux);
+    if (e.tag == 'A' && e.loc < ladders_.size()) ladders_[e.loc].prefetch(Side(e.flag), e.px);
+  }
+  void prefetch_node(const Event& e) const noexcept {
+    if (e.tag == 'A') {
+      if (e.loc < ladders_.size()) prefetch(&levels_[ladders_[e.loc].peek(Side(e.flag), e.px)]);
+    } else if (const u32 i = refs_.peek(e.ref)) [[likely]] {
+      prefetch(&orders_[i]);
+    } else {
+      refs_.prefetch_spill(e.ref);
+    }
+  }
+  void prefetch_neighbours(const Event& e) const noexcept {
+    if (e.tag == 'A') {
+      if (e.loc < ladders_.size()) prefetch(&orders_[levels_[ladders_[e.loc].peek(Side(e.flag), e.px)].tail]);
+      return;
+    }
+    const Order& o = orders_[refs_.peek(e.ref)];
+    if (o.ref != e.ref) [[unlikely]] return refs_.prefetch_spill(e.ref);
+    prefetch(&levels_[o.lvl]);
+    if (e.tag == 'D' || e.tag == 'U' || e.qty >= o.qty) {
+      prefetch(&orders_[o.prev]);
+      prefetch(&orders_[o.next]);
+    }
+    if (e.tag == 'U' && e.loc < ladders_.size()) ladders_[e.loc].prefetch(o.side, e.px);
   }
 
   u64 recenters() const noexcept requires requires(const Ladder& l) { l.recenters(); } {

@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <cstddef>
 #include <random>
 #include <unordered_set>
 #include <vector>
@@ -79,6 +80,31 @@ inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
       live[at] = live.back();
       live.pop_back();
     }
+  }
+  return out;
+}
+
+// The events as ITCH frames, with a non-book message after every seventh one.
+inline std::vector<std::byte> encode(const std::vector<Event>& events) {
+  std::vector<std::byte> out;
+  auto put = [&](u64 x, int bytes) {
+    while (bytes--) out.push_back(std::byte(x >> (8 * bytes)));
+  };
+  auto header = [&](u16 length, char tag, u16 loc) {
+    put(length, 2), put(u8(tag), 1), put(loc, 2), put(0, 8);
+  };
+  std::size_t n = 0;
+  for (const Event& e : events) {
+    switch (e.tag) {
+      case 'A': header(36, 'A', e.loc), put(e.ref, 8), put(e.flag ? 'S' : 'B', 1), put(e.qty, 4), put(0, 8), put(e.px, 4); break;
+      case 'E': header(31, 'E', e.loc), put(e.ref, 8), put(e.qty, 4), put(e.aux, 8); break;
+      case 'C': header(36, 'C', e.loc), put(e.ref, 8), put(e.qty, 4), put(e.aux, 8), put(e.flag ? 'Y' : 'N', 1), put(e.px, 4); break;
+      case 'X': header(23, 'X', e.loc), put(e.ref, 8), put(e.qty, 4); break;
+      case 'D': header(19, 'D', e.loc), put(e.ref, 8); break;
+      case 'U': header(35, 'U', e.loc), put(e.ref, 8), put(e.aux, 8), put(e.qty, 4), put(e.px, 4); break;
+      default: break;
+    }
+    if (++n % 7 == 0) header(12, 'S', 0), put('O', 1);
   }
   return out;
 }

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "collimate/book.hpp"
+#include "collimate/measure.hpp"
 #include "collimate/wire.hpp"
 
 namespace collimate::stats {
@@ -383,13 +384,6 @@ inline Facts analyze(wire::Bytes bytes) {
   f.bytes = bytes.size();
   return f;
 }
-
-struct Usage {
-  u64 major_faults = 0, pageins = 0, disk_read_bytes = 0;
-  friend Usage operator-(const Usage& a, const Usage& b) noexcept {
-    return {a.major_faults - b.major_faults, a.pageins - b.pageins, a.disk_read_bytes - b.disk_read_bytes};
-  }
-};
 
 struct Residency {
   u64 file_bytes = 0, mapped_bytes = 0, memsize_bytes = 0;

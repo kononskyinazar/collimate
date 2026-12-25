@@ -1,35 +1,11 @@
-// v2, v2b and v3 do not allocate while they replay (SPEC §6.9).
-#include <cstdlib>
-#include <new>
-
+// v2, v2b, v3 and v4 do not allocate while they replay (SPEC §6.9).
 #include "check.hpp"
+#include "collimate/alloc_count.hpp"
 #include "collimate/fast_book.hpp"
+#include "collimate/pipeline.hpp"
 #include "trace.hpp"
 
 using namespace fixture;
-
-namespace {
-
-std::size_t allocations = 0;
-
-void* counted(void* p) {
-  ++allocations;
-  if (!p) throw std::bad_alloc();
-  return p;
-}
-
-}  // namespace
-
-// noinline: GCC 14 otherwise reports the malloc and free pairs as mismatched.
-[[gnu::noinline]] void* operator new(std::size_t n) { return counted(std::malloc(n ? n : 1)); }
-[[gnu::noinline]] void* operator new(std::size_t n, std::align_val_t a) {
-  const auto align = std::size_t(a);
-  return counted(std::aligned_alloc(align, ((n ? n : 1) + align - 1) / align * align));
-}
-[[gnu::noinline]] void operator delete(void* p) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -59,5 +35,12 @@ int main() {
 
   CHECK_EQ(replay(V2Book<>(kTraceCaps), trace), 0u);
   CHECK_EQ(replay(V2bBook<>(kTraceCaps, RingRefIndex(kTraceCaps.orders, 6)), trace), 0u);
-  CHECK_EQ(replay(V3Book<NullSink, 64>(kTraceCaps, RingRefIndex(kTraceCaps.orders, 6)), trace), 0u);
+  V3Book<NullSink, 64> v3(kTraceCaps, RingRefIndex(kTraceCaps.orders, 6));
+  CHECK_EQ(count_allocations([&] {
+    Pipeline<4, decltype(v3)> v4(v3);
+    for (const Event& e : trace) CHECK(v4.push(e));
+    CHECK(v4.flush());
+    v3.clear();
+    for (const Event& e : trace) CHECK(apply(v3, e));
+  }), 0u);
 }

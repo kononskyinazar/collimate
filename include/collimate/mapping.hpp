@@ -45,4 +45,14 @@ class Mapping {
   std::size_t n_ = 0;
 };
 
+// Whole frames within `limit` bytes. Bytes past the limit are never read; a
+// decode error inside it keeps the whole input, so the replay reaches it and fails.
+inline wire::Bytes prefix(wire::Bytes b, u64 limit) {
+  if (limit >= b.size()) return b;
+  const wire::Bytes cut = b.first(static_cast<std::size_t>(limit));
+  const wire::Result r = wire::scan(cut, [](const auto&) { return true; });
+  if (r) return cut;
+  return r.error().fault == wire::Fault::truncated ? cut.first(static_cast<std::size_t>(r.error().offset)) : b;
+}
+
 }  // namespace collimate

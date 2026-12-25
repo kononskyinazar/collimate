@@ -2,10 +2,7 @@
 //   stats [--no-residency] FILE
 //   stats --window BYTES FILE    A9 only, on the first BYTES of FILE
 //   stats --manifest FILE        one data/MANIFEST.tsv row body, for scripts/fetch.sh
-#include <sys/resource.h>
-#include <unistd.h>
 #if defined(__APPLE__)
-#include <libproc.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -16,22 +13,13 @@
 #include <string>
 
 #include "collimate/mapping.hpp"
+#include "collimate/measure.hpp"
 #include "collimate/stats.hpp"
 
 using namespace collimate;
 namespace st = collimate::stats;
 
 namespace {
-
-// Whole frames within `limit` bytes. Bytes past the limit are never read; a
-// decode error inside it keeps the whole input, so the replay reaches it and fails.
-wire::Bytes prefix(wire::Bytes b, u64 limit) {
-  if (limit >= b.size()) return b;
-  const wire::Bytes cut = b.first(static_cast<std::size_t>(limit));
-  const wire::Result r = wire::scan(cut, [](const auto&) { return true; });
-  if (r) return cut;
-  return r.error().fault == wire::Fault::truncated ? cut.first(static_cast<std::size_t>(r.error().offset)) : b;
-}
 
 #if defined(__APPLE__)
 std::optional<st::Residency> measure_residency(wire::Bytes b, u64 file_bytes) {
@@ -41,14 +29,11 @@ std::optional<st::Residency> measure_residency(wire::Bytes b, u64 file_bytes) {
   };
   st::Residency r;
   auto sample = [&r] {
-    rusage ru{};
-    rusage_info_v4 ri{};
-    if (::getrusage(RUSAGE_SELF, &ru) != 0 ||
-        ::proc_pid_rusage(::getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t*>(&ri)) != 0)
-      r.counters_ok = false;
-    r.peak_rss_bytes = static_cast<u64>(ru.ru_maxrss);
-    r.resident_bytes_after = ri.ri_resident_size;
-    return st::Usage{static_cast<u64>(ru.ru_majflt), ri.ri_pageins, ri.ri_diskio_bytesread};
+    const std::optional<ProcessState> p = process_state();
+    r.counters_ok &= p.has_value();
+    r.peak_rss_bytes = p ? p->peak_rss_bytes : 0;
+    r.resident_bytes_after = p ? p->resident_bytes : 0;
+    return p ? p->usage : Usage{};
   };
   r.file_bytes = file_bytes;
   r.mapped_bytes = b.size();
@@ -57,11 +42,11 @@ std::optional<st::Residency> measure_residency(wire::Bytes b, u64 file_bytes) {
 
   ::madvise(const_cast<std::byte*>(b.data()), b.size(), MADV_WILLNEED);
   const auto page = static_cast<std::size_t>(::getpagesize());
-  const st::Usage u0 = sample();
+  const Usage u0 = sample();
   auto t0 = Clock::now();
   for (std::size_t off = 0; off < b.size(); off += page) (void)*static_cast<const volatile std::byte*>(&b[off]);
   r.pretouch_ms = ms_since(t0);
-  const st::Usage u1 = sample();
+  const Usage u1 = sample();
   r.pretouch = u1 - u0;
 
   V0Book<> book(st::kLocates);
