@@ -18,7 +18,7 @@ for book in v0 v1 v2 v2b v3 v4; do
   [ "$(grep digest "$dir/$book")" = "$(grep digest "$dir/v0")" ] || fail "$book has another digest than v0"
 done
 "$replay" --book=diff "$dir/one.itch" >"$dir/out" || fail "diff exited nonzero: $(cat "$dir/out")"
-grep -qx 'mismatches	0' "$dir/out" && grep -qx 'updates_in_order	1' "$dir/out" || fail "diff: $(cat "$dir/out")"
+grep -qx 'mismatches	0' "$dir/out" || fail "diff: $(cat "$dir/out")"
 
 printf "$add$del$del" >"$dir/bad.itch"
 for book in v0 v1 v2 v2b v3 v4 diff; do

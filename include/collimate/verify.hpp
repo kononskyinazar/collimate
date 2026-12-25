@@ -1,7 +1,6 @@
 #pragma once
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <optional>
 #include <tuple>
@@ -34,20 +33,6 @@ struct AuditSink {
 struct Mismatch {
   std::size_t book;  // position in Lockstep's book list
   const char* what;
-};
-
-// An order-sensitive hash, to compare two streams of updates.
-class StreamHash {
- public:
-  bool on(const Event& e) noexcept {
-    for (const u64 x : {e.ref, e.aux, u64(e.qty) << 32 | e.px, u64(e.loc) << 16 | u64(u8(e.tag)) << 8 | e.flag})
-      h_ = (std::rotl(h_, 23) ^ x) * 0x9E3779B97F4A7C15ull;
-    return true;
-  }
-  u64 value() const noexcept { return h_; }
-
- private:
-  u64 h_ = 0;
 };
 
 // Runs v0 and other books on the same updates (SPEC §6.2) and compares them

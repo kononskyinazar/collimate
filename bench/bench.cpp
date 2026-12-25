@@ -2,7 +2,7 @@
 //   bench reference BYTES FILE        prints the window's row for bench/reference.tsv (runs v0)
 //   bench b1|b2|b3 [options] FILE     b1 decode only, b2 book only, b3 decode and book
 //     --book=v0|v1|v2|v2b|v3|v4       b2 and b3
-//     --depth=0|2|4|8|12|16           v4 prefetch distance
+//     --depth=0..31                   v4 prefetch distance, default 8
 //     --bytes=N                       window size, which must have a row in the reference file
 //     --trials=N                      accepted repetitions, default 5
 //     --digest                        keep the state digest inside the timed loop
@@ -27,10 +27,11 @@
 #include <vector>
 
 #include "collimate/alloc_count.hpp"
+#include "collimate/event.hpp"
 #include "collimate/fast_book.hpp"
 #include "collimate/mapping.hpp"
 #include "collimate/measure.hpp"
-#include "collimate/pipeline.hpp"
+#include "collimate/lookahead.hpp"
 #if defined(__APPLE__) && defined(__aarch64__)
 #include "collimate/pmu_mac.hpp"
 #endif
@@ -95,7 +96,7 @@ struct Reference {
 struct Options {
   std::string_view mode, book = "v3";
   std::string reference = "bench/reference.tsv";
-  u64 bytes = 0, depth = 4, trials = 5;
+  u64 bytes = 0, depth = kDistance, trials = 5;
   bool digest = false, tails = false, counters = false;
 };
 
@@ -133,28 +134,6 @@ class Counters {
   static constexpr std::array<const char*, 0> names{};
 };
 #endif
-
-// Applies each update as soon as it is decoded.
-template <class Book>
-struct Direct {
-  Book& book;
-  bool step(const Event& e) { return apply(book, e); }
-  bool flush() { return true; }
-  auto consumer() {
-    return [this]<class M>(const M& m) {
-      if constexpr (wire::BookMessage<M>) return wire::project(book, m);
-      else return true;
-    };
-  }
-};
-template <class Book, unsigned D>
-struct Ahead {
-  Pipeline<D, Book> pipe;
-  explicit Ahead(Book& b) : pipe(b) {}
-  bool step(const Event& e) { return pipe.push(e); }
-  bool flush() { return pipe.flush(); }
-  auto consumer() { return pipe.consumer(); }
-};
 
 struct Bench {
   const Options& opt;
@@ -251,52 +230,64 @@ struct Bench {
         [&] { return got == want.fields; });
   }
 
-  // Frames done, or 0 if the book rejected an update.
-  template <class Driver>
-  u64 scan_batches(Driver& d) {
-    u64 frames = 0;
-    std::size_t from = 0;
-    stamps[0] = ticks();
-    for (std::size_t i = 0; i < batch_ends.size(); ++i) {
-      const auto r = wire::scan(window.subspan(from, batch_ends[i] - from), d.consumer());
-      if (!r) return 0;
-      frames += *r;
-      from = batch_ends[i];
-      stamps[i + 1] = ticks();
-    }
-    const auto r = wire::scan(window.subspan(from), d.consumer());
-    return r && d.flush() ? frames + *r : 0;
-  }
-
-  template <class Driver, class Book>
-  int with(Book& book, auto&& reset, bool may_allocate) {
+  // Times book, with a Lookahead if ahead is set. reset() returns the book to empty.
+  template <class Book>
+  int with(Book& book, auto&& reset, bool may_allocate, bool ahead = false) {
+    const bool b2 = opt.mode == "b2";
     std::vector<Event> events;
-    if (opt.mode == "b2") {
+    if (b2) {
       events.reserve(want.fields.sum[0]);
       (void)scan_events(window, [&](const Event& e) { return events.push_back(e), true; });
     }
-    auto work = [&]() -> u64 {
-      Driver d{book};
-      if (opt.mode == "b2") {
-        for (const Event& e : events)
-          if (!d.step(e)) return 0;
-        return d.flush() ? events.size() : 0;
+    auto rest = [](const auto&) { return true; };
+    auto consume = wire::book_consumer(book, rest);
+    // The units done, or 0 if the book rejected an update.
+    auto scan = [&](auto&& each) -> u64 {
+      if (!opt.tails) return wire::scan(window, each).value_or(0);
+      u64 frames = 0;
+      std::size_t from = 0;
+      stamps[0] = ticks();
+      for (std::size_t i = 0; i < batch_ends.size(); ++i) {
+        const auto r = wire::scan(window.subspan(from, batch_ends[i] - from), each);
+        if (!r) return 0;
+        frames += *r;
+        from = batch_ends[i];
+        stamps[i + 1] = ticks();
       }
-      if (opt.tails) return scan_batches(d);
-      const auto r = wire::scan(window, d.consumer());
-      return r && d.flush() ? *r : 0;
+      const auto r = wire::scan(window.subspan(from), each);
+      return r ? frames + *r : 0;
+    };
+    auto work = [&]() -> u64 {
+      const std::size_t d = opt.depth, n = events.size();
+      if constexpr (requires { book.prefetch_order(u64{}); }) {
+        if (ahead && b2) {
+          for (std::size_t i = 0; i < n; ++i) {
+            book.prefetch_index(events[std::min(i + 2 * d, n - 1)].ref);
+            book.prefetch_order(events[std::min(i + d, n - 1)].ref);
+            if (!apply(book, events[i])) return 0;
+          }
+          return n;
+        }
+        if (ahead) {
+          Lookahead look(window, book, d);
+          return scan([&](const auto& m) {
+            look.advance();
+            return consume(m);
+          });
+        }
+      }
+      if (!b2) return scan(consume);
+      for (const Event& e : events)
+        if (!apply(book, e)) return 0;
+      return n;
     };
     auto correct = [&] {
-      u64 live = 0, digest = 0;
-      book.walk([&](const OrderRow& r) {
-        ++live;
-        digest += u64(r.qty) * DigestSink::G(r.ref, r.price, r.locate, r.side);
-      });
-      bool ok = live == want.live_orders && digest == want.digest;
-      if constexpr (requires { book.sink().value(); }) ok = ok && book.sink().value() == digest;
+      u64 live = 0;
+      book.walk([&](const OrderRow&) { ++live; });
+      bool ok = live == want.live_orders && walk_digest(book) == want.digest;
+      if constexpr (requires { book.sink().value(); }) ok = ok && book.sink().value() == want.digest;
       return ok;
     };
-    const bool b2 = opt.mode == "b2";
     const int rc = run(b2 ? "update" : "frame", b2 ? events.size() : want.frames, may_allocate, reset, work, correct);
     if constexpr (requires { book.recenters(); }) std::printf("recenters\t%llu\n", ull(book.recenters()));
     return rc;
@@ -307,33 +298,20 @@ struct Bench {
     const Caps& c = kDayCaps;
     if (opt.book == "v0") {
       V0Book<S> book(c.locates);
-      return with<Direct<V0Book<S>>>(book, [&] { book = V0Book<S>(c.locates); }, true);
+      return with(book, [&] { book = V0Book<S>(c.locates); }, true);
     }
-    auto fast = [&]<class Book, class Driver>(bool may_allocate) {
-      Book book(c);
-      return with<Driver>(book, [&] {
+    auto fast = [&]<class Book>(Book book, bool may_allocate = false, bool ahead = false) {
+      return with(book, [&] {
         book.clear();
         book.sink() = {};
-      }, may_allocate);
+      }, may_allocate, ahead);
     };
-    auto direct = [&]<class Book>(bool may_allocate = false) {
-      return fast.template operator()<Book, Direct<Book>>(may_allocate);
-    };
-    auto ahead = [&]<unsigned D> { return fast.template operator()<V3Book<S>, Ahead<V3Book<S>, D>>(false); };
-    if (opt.book == "v1") return direct.template operator()<V1Book<S>>(true);
-    if (opt.book == "v2") return direct.template operator()<V2Book<S>>();
-    if (opt.book == "v2b") return direct.template operator()<V2bBook<S>>();
-    if (opt.book == "v3") return direct.template operator()<V3Book<S>>();
-    if (opt.book != "v4") die("unknown book");
-    switch (opt.depth) {
-      case 0: return ahead.template operator()<0>();
-      case 2: return ahead.template operator()<2>();
-      case 4: return ahead.template operator()<4>();
-      case 8: return ahead.template operator()<8>();
-      case 12: return ahead.template operator()<12>();
-      case 16: return ahead.template operator()<16>();
-      default: die("--depth must be 0, 2, 4, 8, 12 or 16");
-    }
+    if (opt.book == "v1") return fast(V1Book<S>(c), true);
+    if (opt.book == "v2") return fast(V2Book<S>(c));
+    if (opt.book == "v2b") return fast(V2bBook<S>(c));
+    if (opt.book == "v3") return fast(V3Book<S>(c));
+    if (opt.book == "v4") return fast(V3Book<S>(c), false, true);
+    die("unknown book");
   }
 };
 
@@ -382,6 +360,7 @@ int main(int argc, char** argv) {
       die("unknown option " + std::string(a));
   }
   if (o.tails && o.mode != "b3") die("--tails needs b3");
+  if (o.depth > 31) die("--depth must be at most 31");
   if (o.trials == 0) die("--trials must be at least 1");
   if (o.bytes > map.bytes().size()) die("--bytes is larger than the file");
 #if defined(__APPLE__)

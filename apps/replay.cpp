@@ -2,14 +2,14 @@
 //   replay --book=v0|v1|v2|v2b|v3|v4 FILE  prints frames, live orders and the digest
 //   replay --book=diff FILE            every other book against v0 after every update
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <string_view>
 #include <vector>
 
 #include "collimate/fast_book.hpp"
+#include "collimate/lookahead.hpp"
 #include "collimate/mapping.hpp"
-#include "collimate/measure.hpp"
-#include "collimate/pipeline.hpp"
 #include "collimate/verify.hpp"
 #include "collimate/wire.hpp"
 
@@ -20,13 +20,17 @@ namespace {
 
 constexpr u64 kWalkEvery = 5'000'000;
 constexpr const char* kNames[] = {"v1", "v2", "v2b", "v3", "v4"};
-constexpr unsigned kDepth = 4;  // v4
 
 template <class Book>
 wire::Result scan_into(wire::Bytes bytes, Book& book, auto&& every_frame) {
   auto rest = [](const auto&) { return true; };
   auto consume = wire::book_consumer(book, rest);
   return wire::scan(bytes, [&](const auto& m) { return consume(m) && every_frame(); });
+}
+template <class Book>
+wire::Result scan_ahead_into(wire::Bytes bytes, Book& book) {
+  auto rest = [](const auto&) { return true; };
+  return scan_ahead(bytes, book, wire::book_consumer(book, rest));
 }
 
 int failed(const wire::Error& e) {
@@ -36,10 +40,14 @@ int failed(const wire::Error& e) {
 }
 
 template <class Book>
-int run(wire::Bytes bytes, Book book, auto&& scan) {
-  const u64 start = ticks();
-  const wire::Result r = scan(bytes, book);
-  const u64 ns = ticks_to_ns(ticks() - start);
+int run(wire::Bytes bytes, Book book, bool ahead = false) {
+  const auto start = std::chrono::steady_clock::now();
+  const wire::Result r = [&] {
+    if constexpr (requires { book.prefetch_order(u64{}); })
+      if (ahead) return scan_ahead_into(bytes, book);
+    return scan_into(bytes, book, [] { return true; });
+  }();
+  const auto ns = u64(std::chrono::nanoseconds(std::chrono::steady_clock::now() - start).count());
   if (!r) return failed(r.error());
   const bool ok = book.consistent();
   std::size_t live = 0;
@@ -49,11 +57,6 @@ int run(wire::Bytes bytes, Book book, auto&& scan) {
               live, ull(book.sink().value()), ok, ull(*r ? ns / *r : 0));
   if constexpr (requires { book.recenters(); }) std::printf("recenters\t%llu\n", ull(book.recenters()));
   return ok ? 0 : 1;
-}
-
-template <class Book>
-int run(wire::Bytes bytes, Book book) {
-  return run(bytes, std::move(book), [](wire::Bytes b, Book& to) { return scan_into(b, to, [] { return true; }); });
 }
 
 // Events that rebuild the failing locate: its live orders, then its last 32 updates.
@@ -82,30 +85,17 @@ void dump_history(wire::Bytes bytes, u64 last_frame) {
   for (std::size_t i = tail; i < history.size(); ++i) print(history[i]);
 }
 
-// Every book behind v4's pipeline. The prefetch stages read the last one, which is v4.
-template <class Books>
-struct DiffTarget {
-  Books& books;
-  StreamHash seen;
-  u64 updates = 0, walks = 0;
-  void prefetch_index(const Event& e) const noexcept { v4().prefetch_index(e); }
-  void prefetch_node(const Event& e) const noexcept { v4().prefetch_node(e); }
-  void prefetch_neighbours(const Event& e) const noexcept { v4().prefetch_neighbours(e); }
-  friend bool apply(DiffTarget& t, const Event& e) {
-    t.seen.on(e);
-    return t.books.step(e) && (++t.updates % kWalkEvery != 0 || (++t.walks, t.books.walk()));
-  }
-
- private:
-  const auto& v4() const noexcept { return books.template book<4>(); }
-};
-
 int diff(wire::Bytes bytes) {
   const Caps& c = kDayCaps;
   Lockstep books(c.locates, V1Book<AuditSink>(c), V2Book<AuditSink>(c), V2bBook<AuditSink>(c),
                  V3Book<AuditSink>(c), V3Book<AuditSink>(c));
-  DiffTarget<decltype(books)> target{books, {}};
-  const wire::Result r = scan_pipelined<kDepth>(bytes, target);
+  EventBook lockstep{[&](const Event& e) { return books.step(e); }};
+  u64 frame = 0, walks = 0;
+  auto every_frame = [&] { return ++frame % kWalkEvery != 0 || (++walks, books.walk()); };
+  auto rest = [](const auto&) { return true; };
+  auto consume = wire::book_consumer(lockstep, rest);
+  const wire::Result r =
+      scan_ahead(bytes, books.book<4>(), [&](const auto& m) { return consume(m) && every_frame(); });
   const bool ok = r && books.walk();
   if (const auto& m = books.mismatch()) {
     std::printf("MISMATCH %s: %s\n", kNames[m->book], m->what);
@@ -114,18 +104,13 @@ int diff(wire::Bytes bytes) {
   }
   if (!r) return failed(r.error());
 
-  // The pipeline must hand over exactly what a plain scan decodes, in the same order.
-  StreamHash decoded;
-  EventBook plain{[&](const Event& e) { return decoded.on(e); }};
-  const bool in_order = scan_into(bytes, plain, [] { return true; }) == r && decoded.value() == target.seen.value();
-
   const auto& v0 = books.v0();
   const bool rec = v0.reconciles();
-  std::printf("frames\t%llu\nfull_walks\t%llu\nmismatches\t%d\nupdates_in_order\t%d\nv0_violations\t%llu\nshares_reconcile\t%d\n"
+  std::printf("frames\t%llu\nfull_walks\t%llu\nmismatches\t%d\nv0_violations\t%llu\nshares_reconcile\t%d\n"
               "execs_at_head\t%llu of %llu\nlive_orders\t%zu\ndigest\t%016llx\n",
-              ull(*r), ull(target.walks + 1), !ok, in_order, ull(v0.violations().total()), rec, ull(v0.exec_model().at_head),
+              ull(*r), ull(walks + 1), !ok, ull(v0.violations().total()), rec, ull(v0.exec_model().at_head),
               ull(v0.exec_model().execs), v0.live_orders(), ull(v0.sink().digest.value()));
-  return ok && in_order && v0.violations().total() == 0 && rec ? 0 : 1;
+  return ok && v0.violations().total() == 0 && rec ? 0 : 1;
 }
 
 }  // namespace
@@ -146,8 +131,7 @@ int main(int argc, char** argv) {
   if (name == "v2") return run(bytes, V2Book<DigestSink>(c));
   if (name == "v2b") return run(bytes, V2bBook<DigestSink>(c));
   if (name == "v3") return run(bytes, V3Book<DigestSink>(c));
-  if (name == "v4")
-    return run(bytes, V3Book<DigestSink>(c), [](wire::Bytes b, auto& to) { return scan_pipelined<kDepth>(b, to); });
+  if (name == "v4") return run(bytes, V3Book<DigestSink>(c), true);
   std::fprintf(stderr, "replay: unknown book %s\n", argv[1] + 7);
   return 2;
 }

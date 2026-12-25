@@ -18,8 +18,8 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BOOK, VERIFY = "fast_book.hpp", "verify.hpp"
-DIFF, LADDER, INDEX, FAST, ALLOC = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test"
+BOOK, VERIFY, AHEAD = "fast_book.hpp", "verify.hpp", "lookahead.hpp"
+DIFF, LADDER, INDEX, FAST, ALLOC, LOOK = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test", "lookahead_test"
 
 PLACE_PREV = "while (prev && orders_[prev].ref > ref) [[unlikely]] prev = orders_[prev].prev;"
 REPLACED = "if (!place(i, loc, new_ref, s, qty, px)) [[unlikely]] return false;"
@@ -79,6 +79,15 @@ MUTANTS = [
     ("recenter keeps old bits", BOOK, "      bits = {};\n", "", DIFF, "top of book"),
     ("moved levels stay in the overflow", BOOK, "        return r < W;\n      });", "        return false;\n      });", LADDER, "ladder.audit(s)"),
     ("sub-penny best moves the window", BOOK, " && key_of(s, h.overflow.entries().back().key) % kTick == 0", "", LADDER, "recenters"),
+    # lookahead and reuse
+    ("cursor misses the length prefix", AHEAD, "at_ += 2u + ", "at_ += ", LOOK, "hints."),
+    ("cursor reads the wrong reference bytes", AHEAD, "kRefAt = 2 + 11;", "kRefAt = 2 + 10;", LOOK, "hints."),
+    ("cursor starts one frame early", AHEAD, "while (frames_ < 2 * distance) read();", "while (frames_ < 2 * distance + 1) read();", LOOK, "hints."),
+    ("order hint comes too early", AHEAD, "frames_ - 1 - distance_", "frames_ - 1", LOOK, "hints."),
+    ("cleared pool keeps its free list", BOOK, "    std::ranges::fill(v_, T{});\n    free_ = 0;\n", "    std::ranges::fill(v_, T{});\n", LOOK, "CHECK"),
+    ("cleared ring keeps its orders", BOOK, "    std::ranges::fill(ring_, 0u);\n", "", LOOK, "CHECK"),
+    ("cleared spill keeps its orders", BOOK, "    spill_.clear();\n", "", LOOK, "CHECK"),
+    ("cleared window keeps its place", BOOK, "      h.anchor = h.recenters = 0;", "      h.recenters = 0;", LOOK, "recenters"),
     # the checker
     ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "probe: fill"),
     ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "probe: delta"),

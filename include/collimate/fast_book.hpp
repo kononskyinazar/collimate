@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "collimate/book.hpp"
-#include "collimate/event.hpp"
 #include "collimate/sinks.hpp"
 #include "collimate/types.hpp"
 
@@ -161,7 +160,6 @@ class FlatRefIndex {
     std::ranges::fill(t_, Slot{});
     live_ = 0;
   }
-  void prefetch(u64 ref) const noexcept { collimate::prefetch(&t_[home(u32(ref))]); }
 
  private:
   struct Slot {
@@ -210,11 +208,8 @@ class RingRefIndex {
     std::ranges::fill(ring_, 0u);
     spill_.clear();
   }
-
-  void prefetch(u64 ref) const noexcept { collimate::prefetch(&ring_[ref & mask_]); }
-  void prefetch_spill(u64 ref) const noexcept { spill_.prefetch(ref); }
-  // The order in ref's ring slot, which may be another order. 0 = empty.
-  u32 peek(u64 ref) const noexcept { return ring_[ref & mask_]; }
+  // The slot ref belongs in, which may hold another order.
+  const u32* ring_slot(u64 ref) const noexcept { return &ring_[ref & mask_]; }
 
  private:
   std::vector<u32> ring_;
@@ -335,16 +330,6 @@ class DenseLadder {
       h.bits = {};
       h.slot = {};
     }
-  }
-  // Hints for v4. A price outside the window gets none.
-  void prefetch(Side s, u32 px) const noexcept {
-    const Half& h = halves_[u8(s)];
-    if (const u32 r = h.slot_of(s, px); r < W) [[likely]] collimate::prefetch(&h.slot[r]);
-  }
-  u32 peek(Side s, u32 px) const noexcept {
-    const Half& h = halves_[u8(s)];
-    const u32 r = h.slot_of(s, px);
-    return r < W ? h.slot[r] : 0;
   }
   template <class Make>
   u32 find_or_create(Side s, u32 px, Make&& make) noexcept {
@@ -604,36 +589,12 @@ class FastBook {
     for (Ladder& l : ladders_) l.clear();
   }
 
-  // v4 prefetch stages (SPEC §5.5), run in this order before apply(e). Each reads
-  // what the stage before it loaded. They are hints: they change nothing, they accept
-  // any event, valid or not, and apply() looks everything up again.
-  void prefetch_index(const Event& e) const noexcept {
-    refs_.prefetch(e.ref);
-    if (e.tag == 'U') refs_.prefetch(e.aux);
-    if (e.tag == 'A' && e.loc < ladders_.size()) ladders_[e.loc].prefetch(Side(e.flag), e.px);
+  // Hints for v4, for any ref, live or not. The second reads what the first loaded.
+  void prefetch_index(u64 ref) const noexcept requires requires(const Refs& r) { r.ring_slot(ref); } {
+    prefetch(refs_.ring_slot(ref));
   }
-  void prefetch_node(const Event& e) const noexcept {
-    if (e.tag == 'A') {
-      if (e.loc < ladders_.size()) prefetch(&levels_[ladders_[e.loc].peek(Side(e.flag), e.px)]);
-    } else if (const u32 i = refs_.peek(e.ref)) [[likely]] {
-      prefetch(&orders_[i]);
-    } else {
-      refs_.prefetch_spill(e.ref);
-    }
-  }
-  void prefetch_neighbours(const Event& e) const noexcept {
-    if (e.tag == 'A') {
-      if (e.loc < ladders_.size()) prefetch(&orders_[levels_[ladders_[e.loc].peek(Side(e.flag), e.px)].tail]);
-      return;
-    }
-    const Order& o = orders_[refs_.peek(e.ref)];
-    if (o.ref != e.ref) [[unlikely]] return refs_.prefetch_spill(e.ref);
-    prefetch(&levels_[o.lvl]);
-    if (e.tag == 'D' || e.tag == 'U' || e.qty >= o.qty) {
-      prefetch(&orders_[o.prev]);
-      prefetch(&orders_[o.next]);
-    }
-    if (e.tag == 'U' && e.loc < ladders_.size()) ladders_[e.loc].prefetch(o.side, e.px);
+  void prefetch_order(u64 ref) const noexcept requires requires(const Refs& r) { r.ring_slot(ref); } {
+    prefetch(&orders_[*refs_.ring_slot(ref)]);
   }
 
   u64 recenters() const noexcept requires requires(const Ladder& l) { l.recenters(); } {
