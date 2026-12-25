@@ -273,11 +273,22 @@ class SortedSide {
     v_.insert(i, {key, lvl});
     return lvl;
   }
-  // One past the last entry whose key is >= key.
+  // One past the last entry whose key is >= key (keys are strictly descending).
   Iter scan(u32 key) const noexcept {
-    auto i = v_.end();
-    while (i != v_.begin() && i[-1].key < key) --i;
-    return i;
+    const Entry* const base = v_.data();
+    std::size_t n = v_.size();
+    for (int k = 0; k < 4; ++k) {
+      if (n == 0 || base[n - 1].key >= key) return v_.begin() + std::ptrdiff_t(n);
+      --n;
+    }
+    std::size_t lo = 0, len = n;
+    while (len > 1) {
+      const std::size_t half = len >> 1;
+      lo += base[lo + half - 1].key >= key ? half : 0;
+      len -= half;
+    }
+    if (len && base[lo].key >= key) ++lo;
+    return v_.begin() + std::ptrdiff_t(lo);
   }
   std::vector<Entry> v_;
 };
