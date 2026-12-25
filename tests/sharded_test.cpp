@@ -1,5 +1,6 @@
 // v5 ends with v0's books at every cut, gives v4's verdict on damaged input, and never
 // hangs when a run fails. CI also runs this under TSan.
+#include <array>
 #include <random>
 #include <vector>
 
@@ -124,6 +125,20 @@ int main() {
     CHECK(!many.run(bad).has_value());
     many.clear();
     CHECK(many.run(day).has_value());
+  }
+
+  // Control frames of a partition that has no locates, enough of them for hints.
+  {
+    Shards<> empty(1, 8, [](u32 p) { return small(kLocates, p, 8); });
+    std::vector<std::byte> events;
+    for (int i = 0; i < 64; ++i) {
+      std::array<std::byte, 14> event{};  // length, tag, locate 7
+      event[1] = std::byte{12};
+      event[2] = std::byte{'S'};
+      event[4] = std::byte{7};
+      events.insert(events.end(), event.begin(), event.end());
+    }
+    CHECK(empty.run(events) == std::optional(u64{64}));
   }
 
   // Chunks of a few frames, so partitions are claimed and given up all the time, with more

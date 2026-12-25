@@ -2,6 +2,7 @@
 // v4: v3's handlers, applied to groups of frames that are read ahead of the updates (SPEC §5.5).
 // Reading ahead lets each update's memory be prefetched. A group takes one jump on the types of all
 // its messages instead of one per message, and the type is close to random, so most jumps miss.
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <tuple>
@@ -74,6 +75,7 @@ wire::Result scan_ahead(wire::Bytes bytes, const Book& book, C&& consume, std::s
   static_assert(2 * kMaxDistance + 2 * kGroup <= kGroups * kGroup);
   std::array<std::array<const std::byte*, kGroup>, kGroups> frames;
   std::array<u32, kGroups> codes;
+  distance = std::min(distance, kMaxDistance);
   std::size_t head = 0, tail = 0;  // groups applied, groups read
   const std::byte* cur = bytes.data();
   const std::byte* const end = cur + bytes.size();

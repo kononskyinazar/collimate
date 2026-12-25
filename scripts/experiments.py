@@ -25,19 +25,38 @@ FILE = ROOT / "data" / "01302019.NASDAQ_ITCH50"
 TRAIN = ROOT / "data" / "12302019.NASDAQ_ITCH50"  # PGO trains on the other day, never the timed one
 WINDOW = 1_199_999_970
 FLAGS = ["-std=c++23", "-O3", "-DNDEBUG", "-w"]
-BOOK, WIRE, SHARD, BENCH = "fast_book.hpp", "wire.hpp", "sharded.hpp", "bench.cpp"
+BOOK, AHEAD, SHARD, BENCH = "fast_book.hpp", "lookahead.hpp", "sharded.hpp", "bench.cpp"
 
 UNLINK_PREV = "*before[o.prev != 0] = o.next;"
 UNLINK_NEXT = "*after[o.next != 0] = o.prev;"
-PLACE = """    u32 prev = L.tail;
-    while (prev && orders_[prev].ref > ref) [[unlikely]] prev = orders_[prev].prev;
-    const u32 next = prev ? orders_[prev].next : L.head;
-    orders_[i] = {ref, qty, lvl, prev, next, loc, s};
-    (prev ? orders_[prev].next : L.head) = i;
-    (next ? orders_[next].prev : L.tail) = i;
+PLACE = """    if (orders_[prev].ref <= ref) [[likely]] {
+      orders_[i] = {ref, qty, lvl, prev, 0, px, loc, s};
+      u32* const before[]{&L.head, &orders_[prev].next};
+      *before[prev != 0] = i;
+      L.tail = i;
+    } else {
+      while (prev && orders_[prev].ref > ref) prev = orders_[prev].prev;
+      const u32 next = prev ? orders_[prev].next : L.head;
+      orders_[i] = {ref, qty, lvl, prev, next, px, loc, s};
+      (prev ? orders_[prev].next : L.head) = i;
+      (next ? orders_[next].prev : L.tail) = i;
+    }
 """
-SWITCH = "    switch (static_cast<char>(*p)) {\n#define"
-SCAN = """    auto i = v_.end();
+SCAN = """    const Entry* const base = v_.data();
+    std::size_t n = v_.size();
+    for (int k = 0; k < 4; ++k) {
+      if (n == 0 || base[n - 1].key >= key) return v_.begin() + std::ptrdiff_t(n);
+      --n;
+    }
+    std::size_t lo = 0, len = n;
+    while (len > 1) {
+      const std::size_t half = len >> 1;
+      lo += base[lo + half - 1].key >= key ? half : 0;
+      len -= half;
+    }
+    if (len && base[lo].key >= key) ++lo;
+    return v_.begin() + std::ptrdiff_t(lo);"""
+SCAN_LINEAR = """    auto i = v_.end();
     while (i != v_.begin() && i[-1].key < key) --i;
     return i;"""
 SCAN_NEON = """    const Entry* const first = v_.data();
@@ -53,30 +72,10 @@ SCAN_NEON = """    const Entry* const first = v_.data();
     return v_.begin() + (e - first);"""
 
 
-# Counts 4 entries at a time. The keys are sorted, so the count is the run length.
-SCAN_BY_4 = """    auto i = v_.end();
-    while (i - v_.begin() >= 4) {
-      u32 less = 0;
-      for (int k = 1; k <= 4; ++k) less += i[-k].key < key;
-      i -= less;
-      if (less != 4) return i;
-    }
-    while (i != v_.begin() && i[-1].key < key) --i;
-    return i;"""
 
-
-def tests_first(*messages):
-    """One comparison per message type, in this order, before the switch."""
-    source = (ROOT / "include" / "collimate" / WIRE).read_text()
-    case = source[source.index("#define COLLIMATE_WIRE_CASE(M)"):source.index("      COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CASE)")]
-    chain = "".join(f"    if (static_cast<char>(*p) == {m}::tag) {{\n      switch (0) {{\n        default: COLLIMATE_WIRE_FIRST({m})\n      }}\n      ++frame;\n      continue;\n    }}\n" for m in messages)
-    first = case.replace("COLLIMATE_WIRE_CASE", "COLLIMATE_WIRE_FIRST").replace("case M::tag: {", "{")
-    return [(WIRE, SWITCH, first + "\n" + chain + SWITCH)]
-
-
-V4, V4_DIGEST, V2B, V5 = ("b3", "--book=v4"), ("b3", "--book=v4", "--digest"), ("b3", "--book=v2b"), ("b4",)
+V4, V4_DIGEST, V2B, V5 = ("b3", "--book=v4"), ("b3", "--book=v4", "--digest"), ("b3", "--book=v2b"), ("b4", "--shards=9")
 Variant = collections.namedtuple("Variant", "name base edits flags", defaults=[(), ()])
-NO_BOOK = "const wire::Result r = scan_ahead(bytes, s.book, step);"
+NO_BOOK = "const wire::Result r = scan_ahead(wire::Bytes{c.data.data(), c.size}, s.book, step);"
 NEON_SCAN = [(BOOK, SCAN, SCAN_NEON), (BOOK, "#include <algorithm>\n", "#include <arm_neon.h>\n#include <algorithm>\n")]
 VARIANTS = [
     *[Variant(f"W={w}", V4, [(BOOK, "u32 W = 1024>", f"u32 W = {w}>")]) for w in (64, 256, 512, 2048, 4096)],
@@ -85,27 +84,28 @@ VARIANTS = [
         (BOOK, UNLINK_NEXT, "(o.next ? orders_[o.next].prev : L.tail) = o.prev;")]),
     # An L2 book: no queue to walk, so the digest comes from the sink.
     Variant("no queue links (L2 only)", V4_DIGEST, [
-        (BOOK, PLACE, "    orders_[i] = {ref, qty, lvl, 0, 0, loc, s};\n"),
+        (BOOK, PLACE, "    orders_[i] = {ref, qty, lvl, 0, 0, px, loc, s};\n"),
         (BOOK, UNLINK_PREV, ""), (BOOK, UNLINK_NEXT, ""),
-        (BOOK, "if (levels_[lvl].head) return;", "if (levels_[lvl].qty) return;"),
+        (BOOK, "if ((o.prev | o.next) == 0) {", "if (L.qty == 0) {"),
         (BENCH, "bool ok = live == want.live_orders && walk_digest(book) == want.digest;", "bool ok = true;")]),
-    Variant("test A, D, U before the switch", V4, tests_first("AddOrder", "OrderDelete", "OrderReplace")),
-    Variant("test D, A before the switch", V4, tests_first("OrderDelete", "AddOrder")),
+    Variant("linear scan of the overflow", V4, [(BOOK, SCAN, SCAN_LINEAR)]),
+    Variant("NEON scan of the overflow", V4, NEON_SCAN),
     Variant("NEON scan of sorted levels, v2b", V2B, NEON_SCAN),
-    Variant("portable scan by 4, v4", V4, [(BOOK, SCAN, SCAN_BY_4)]),
-    Variant("NEON scan of the overflow, v4", V4, NEON_SCAN),
+    Variant("no ladder hint", V4, [(AHEAD, "        book.prefetch_ladder(locate(far));\n", "")]),
+    Variant("dispatch groups of 2", V4, [(AHEAD, "kGroup = 4", "kGroup = 2"), (AHEAD, "kGroups = 32", "kGroups = 64")]),
+    *[Variant(f"2^{k} reference slots", V4, [(BOOK, "BasicRingRefIndex<0, 24>", f"BasicRingRefIndex<0, {k}>")]) for k in (22, 23)],
     Variant("ThinLTO", V4, (), ("-flto=thin",)),
     Variant("PGO and ThinLTO", V4, (), ("-flto=thin", "PGO")),
-    *[Variant(f"v5, {kb} KB chunks", V5, [(SHARD, "kChunk = 16 * 1024", f"kChunk = {kb} * 1024")]) for kb in (4, 64)],
-    *[Variant(f"v5, {n} chunks per ring", V5, [(SHARD, "kChunks = 64", f"kChunks = {n}")]) for n in (8, 256)],
-    *[Variant(f"v5, 2^{k} reference slots", V5, [
-        (BENCH, "return V3Book<S>(caps); }", f"return V3Book<S>(caps, RingRefIndex(caps.orders, {k})); }}")]) for k in (18, 20)],
+    *[Variant(f"v5, {kb} KB chunks", V5, [(SHARD, "kChunk = 64 * 1024", f"kChunk = {kb} * 1024")]) for kb in (16, 32)],
+    *[Variant(f"v5, {n} partitions per worker", V5, [(SHARD, "workers * 2u", f"workers * {n}u")]) for n in (1, 3)],
+    Variant("v5, slot from the reference, not ref >> 2", V5, [(BOOK, "BasicRingRefIndex<2, 22>", "BasicRingRefIndex<0, 22>")]),
+    Variant("v5, 2^20 reference slots", V5, [(BOOK, "BasicRingRefIndex<2, 22>", "BasicRingRefIndex<2, 20>")]),
     Variant("v5, FlatRefIndex, no hints", V5, [
-        (BENCH, "Sharded<V3Book<S>> v5(n, [&] { return V3Book<S>(", "using Flat = FastBook<FlatRefIndex, DenseLadder<1024>, S>; Sharded<Flat> v5(n, [&] { return Flat("),
-        (SHARD, NO_BOOK, "const wire::Result r = wire::scan(bytes, step);")]),
+        (SHARD, "FastBook<ShardRefIndex,", "FastBook<FlatRefIndex,"), (SHARD, "ShardRefIndex(caps.orders)", "FlatRefIndex(caps.orders)"),
+        (SHARD, NO_BOOK, "const wire::Result r = wire::scan(wire::Bytes{c.data.data(), c.size}, step);")]),
     # Limits, not candidates: they skip the book, so bench does not check one.
     Variant("limit: v5 router, workers discard", V5, [
-        (SHARD, NO_BOOK, "u64 n = 0; for (std::size_t at = 0; at < bytes.size(); ++n) at += 2u + wire::detail::load_be<u16>(&bytes[at]); const wire::Result r = n;"),
+        (SHARD, NO_BOOK, "u64 n = 0; for (std::size_t at = 0; at < c.size; ++n) at += 2u + wire::detail::load_be<u16>(&c.data[at]); const wire::Result r = n;"),
         (BENCH, "return live == want.live_orders && digest == want.digest;", "return true;")]),
 ]
 

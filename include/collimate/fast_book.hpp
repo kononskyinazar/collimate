@@ -500,7 +500,8 @@ struct Caps {
 // locate 8,906 and 4,227 levels on one side. Each capacity adds at least 10%.
 inline constexpr Caps kDayCaps{2'400'000, 1'000'000, 10'000, 6'000};
 
-// Which locates a book holds, and where their ladders are.
+// Which locates a book holds, and where their ladders are. A book must only be given or asked
+// about its own locates: it does not check, and in v5 the router sends no others.
 struct AllLocates {
   static constexpr u32 count(u32 locates) noexcept { return locates; }
   static constexpr u32 index(u16 locate) noexcept { return locate; }
@@ -634,11 +635,11 @@ class FastBook {
     __builtin_prefetch(&orders_[*refs_.ring_slot(ref)], 1);
   }
 
-  // Any locate. One that is out of range gives a useless hint.
+  // Any locate. One that is out of range gives no hint.
   void prefetch_ladder(u16 loc) const noexcept {
     if constexpr (requires(const Ladder& l) { l.prefetch(); }) {
       const u32 at = mine_.index(loc);
-      ladders_[at < ladders_.size() ? at : 0].prefetch();
+      if (at < ladders_.size()) [[likely]] ladders_[at].prefetch();
     }
   }
 
