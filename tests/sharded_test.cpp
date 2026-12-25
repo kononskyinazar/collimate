@@ -89,4 +89,38 @@ int main() {
     rejected += !same_verdict(damaged);
   }
   CHECK(rejected > 100 && rejected < 500);
+
+  // Decoupled workers < partitions with PartitionLadder + LadderPool (verified and TSan checked).
+  {
+    constexpr u16 kManyLocates = 32;
+    using PartSmall = ShardedV3Book<DigestSink, 64>;
+    const auto wide = encode(make_trace(2, 120'000, kManyLocates));
+    for (const auto [workers, parts] : std::array<std::pair<u32, u32>, 3>{{{2, 6}, {3, 12}, {4, 16}}}) {
+      LadderPool<DenseLadder<64>> ladders(kManyLocates, parts);
+      Sharded<PartSmall, FrameCheck> vp(workers, parts, [&](u32 p) {
+        auto sc = ladders.scope(p);
+        return PartSmall({kTraceCaps.orders, kTraceCaps.levels, kManyLocates, kTraceCaps.levels_per_side},
+                         RingRefIndex(kTraceCaps.orders, 6));
+      });
+      const auto whole = verify_sharded(wide, kManyLocates, vp, ~u64{0});
+      check_verified(whole);
+      for (const u64 n : whole.shard_frames) CHECK(n > 0);
+      vp.clear();
+      const auto pieces = verify_sharded(wide, kManyLocates, vp, 9'973);
+      check_verified(pieces);
+      CHECK(pieces.cuts > 10 && pieces.digest == whole.digest);
+    }
+
+    // Error propagation & recovery with workers < partitions.
+    LadderPool<DenseLadder<64>> ladders(kLocates, 5);
+    Sharded<PartSmall> vp(2, 5, [&](u32 p) {
+      auto sc = ladders.scope(p);
+      return PartSmall({kTraceCaps.orders, kTraceCaps.levels, kLocates, kTraceCaps.levels_per_side},
+                       RingRefIndex(kTraceCaps.orders, 6));
+    });
+    CHECK(!vp.run(bad).has_value());
+    vp.clear();
+    const auto ok = vp.run(day);
+    CHECK(ok.has_value());
+  }
 }

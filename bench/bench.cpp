@@ -299,11 +299,16 @@ struct Bench {
   template <class S>
   int time_shards() {
     const u32 n = u32(opt.shards);
-    const Caps caps = shard_caps(kDayCaps, n);
-    Sharded<V3Book<S>> v5(n, [&] { return V3Book<S>(caps); });
+    const u32 parts = default_partitions(n);
+    const Caps caps = shard_caps(kDayCaps, parts);
+    LadderPool<DenseLadder<1024>> ladders(caps.locates, parts);
+    Sharded<ShardedV3Book<S>> v5(n, parts, [&](u32 p) {
+      auto sc = ladders.scope(p);
+      return ShardedV3Book<S>(caps);
+    });
     auto correct = [&] {
       u64 live = 0, digest = 0;
-      for (u32 s = 0; s < n; ++s) {
+      for (u32 s = 0; s < v5.size(); ++s) {
         v5.book(s).walk([&](const OrderRow&) { ++live; });
         const u64 walked = walk_digest(v5.book(s));
         if constexpr (requires { v5.book(s).sink().value(); })
@@ -313,8 +318,8 @@ struct Bench {
       return live == want.live_orders && digest == want.digest;
     };
     const int rc = run("frame", want.frames, false, [&] { v5.clear(); }, [&] { return v5.run(window).value_or(0); }, correct);
-    std::printf("threads\t%u\tframes_per_worker", n + 1);
-    for (u32 s = 0; s < n; ++s) std::printf("\t%llu", ull(v5.frames(s)));
+    std::printf("threads\t%u\tpartitions\t%u\tframes_per_partition", n + 1, parts);
+    for (u32 s = 0; s < v5.size(); ++s) std::printf("\t%llu", ull(v5.frames(s)));
     std::printf("\n");
     return rc;
   }

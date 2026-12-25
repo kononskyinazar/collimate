@@ -114,8 +114,13 @@ int diff(wire::Bytes bytes) {
 
 int sharded(wire::Bytes bytes) {
   constexpr u32 kShards = 3;
-  const Caps caps = shard_caps(kDayCaps, kShards);
-  Sharded<V3Book<DigestSink>, FrameCheck> v5(kShards, [&] { return V3Book<DigestSink>(caps); });
+  const u32 parts = default_partitions(kShards);
+  const Caps caps = shard_caps(kDayCaps, parts);
+  LadderPool<DenseLadder<1024>> ladders(caps.locates, parts);
+  Sharded<ShardedV3Book<DigestSink>, FrameCheck> v5(kShards, parts, [&](u32 p) {
+    auto sc = ladders.scope(p);
+    return ShardedV3Book<DigestSink>(caps);
+  });
   const ShardedReport r = verify_sharded(bytes, kDayCaps.locates, v5, kWalkEvery);
   if (!r.frames) return failed(r.frames.error());
   if (r.mismatch) std::printf("MISMATCH v5: %s\n", r.mismatch);
