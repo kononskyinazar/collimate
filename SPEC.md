@@ -101,7 +101,7 @@ v4 is v3's book and v3's loop, plus one cursor (`lookahead.hpp`) that reads the 
 | One cursor, plus ladder slot and level hints for A | 23.7 (d=8) | needs a branch on the type |
 | One cursor, order hint only | 20.5 (d=8) | |
 
-The likely cause is branch prediction: the ring decodes, then branches on the type again in every stage and once more to run the update. The A hints add one such branch and cost about 4 ns. The CPU counters have not confirmed this yet.
+The likely cause is branch prediction: the ring decodes, then branches on the type again in every stage and once more to run the update. The A hints add one such branch and cost about 4 ns. This is not confirmed: the counter run (§7) covers only the shipped books, not these variants.
 
 ### 5.6 v5: sharded (bounded, ~250 LOC, after v4 is verified)
 
@@ -169,7 +169,24 @@ The likely cause is branch prediction: the ring decodes, then branches on the ty
 
   v3 and v4 ran twice, first and last. The table has the last runs; the first gave 22.8 and 18.3. B1 (decode only) is 4.4 ns. DigestSink adds 0.9 ns to v4. B2 on the first 37,086,847 updates, in ns/update: v2b 33.3, v3 23.8, v4 18.8. The v4 distance sweep on that window: d=0 26.5, 1 23.1, 2 21.6, 4 20.3, 8 19.6, 16 19.5, 31 19.6.
   Batches of 64 frames, in ns: v3 p50 1,416, p99 2,916, p99.9 10,041, max 54,750. v4 p50 1,083, p99 2,458, p99.9 8,833, max 45,500. These are batch times, not message latencies.
-  **Gaps:** no CPU counters yet (they need `sudo scripts/ladder.sh --counters`), so causes are inferred from variants. Bytes per live order and memory compression are not reported. The full day does not fit in 16 GB with the books (A9), so the headline is this window. Full-day speed is not claimed.
+  **Counters** (`docs/bench/m5-counters.txt`, a second full run as root, same window, none rejected). Medians per frame. The times agree with the table above to within 2%. Counts include kernel work. Refills and load misses are `ARM_L1D_CACHE_REFILL` and `ARM_L1D_CACHE_LMISS_RD`.
+
+  | | ns | Cycles | Instructions | IPC | Branch misses | L1D refills | L1D load misses |
+  |---|---|---|---|---|---|---|---|
+  | B1 decode | 4.5 | 19.4 | 45.6 | 2.35 | 1.18 | 0.01 | 0.01 |
+  | v0 | 212.6 | 920.2 | 1,234.5 | 1.34 | 7.93 | 12.98 | 12.18 |
+  | v1 | 99.4 | 430.6 | 649.9 | 1.51 | 4.08 | 6.50 | 5.90 |
+  | v2 | 41.4 | 179.3 | 196.2 | 1.09 | 4.25 | 3.97 | 3.54 |
+  | v2b | 31.8 | 137.7 | 177.5 | 1.29 | 3.27 | 3.36 | 2.98 |
+  | v3 | 22.6 | 97.8 | 148.3 | 1.52 | 2.47 | 2.50 | 2.04 |
+  | v4 | 18.1 | 78.4 | 185.7 | 2.37 | 2.12 | 1.71 | 1.29 |
+
+  - **v2b→v3** removes 29 instructions, 0.8 branch misses and 0.9 load misses per frame. The sorted ladder's search was not free, which is why the first prediction in §5.4 failed.
+  - **v3→v4** adds 37 instructions and still saves 19 cycles, because 0.7 fewer loads per frame miss L1D.
+  - **Distance:** from d=1 to d=8 the miss count barely moves (1.12 to 1.11) but cycles fall from 100 to 85. The hints come early enough to finish.
+  - **What is left in v4:** 2.1 branch misses per frame, of which decoding alone accounts for 1.2, and 1.3 load misses.
+
+  **Gaps:** Bytes per live order and memory compression are not reported. The full day does not fit in 16 GB with the books (A9), so the headline is this window. Full-day speed is not claimed.
 - **Recorded hypotheses (Gemini r1, to be confirmed or refuted):** M5 B3 credible 6.5–8.5 ns/msg (stretch 4.8–6.0), **not reached: v4 takes 18.1**; M5 B4 (1 router + 3 workers) 2.4–3.2 ns/msg aggregate; router ceiling ~6 cycles/msg. These are predictions, not claims.
 - **Experiments for "What Didn't Work"** (each one row, kept or reverted on numbers): branchless sentinel DLL, no-links ablation (cost of L3 vs L2), dispatch variants (switch vs PGO-ordered ifs), prefetch distance sweep, DenseLadder vs SortedLadder, W sweep, SIMD in the book.
 - Build presets: `dev` (ASan+UBSan, checked), `release`, `release-pgo` (+ThinLTO, trained out-of-sample on 12302019; timed on 01302019).

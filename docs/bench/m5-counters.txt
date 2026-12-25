@@ -1,0 +1,266 @@
+# 2026-12-25 11:35
+# Darwin 25.6.0 arm64
+# Apple M5
+# Now drawing from 'Battery Power'
+# lowpowermode 0
+# load averages: 1.49 1.52 1.75
+# bench b1 --counters
+run	b1	book	-	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	4.441	654	0	0	19.396	45.635	1.175	0.012	0.012
+2	ok	4.444	655	0	0	19.385	45.634	1.169	0.013	0.013
+3	ok	4.451	656	0	0	19.401	45.634	1.175	0.013	0.013
+4	ok	4.455	656	0	0	19.421	45.634	1.178	0.013	0.013
+5	ok	4.460	657	0	0	19.431	45.635	1.176	0.013	0.013
+summary	median	4.451	min	4.441	max	4.460	ns_per_frame
+peak_rss_bytes	4510220288
+
+# bench b3 --book=v4 --counters
+run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	18.058	2661	1	0	78.220	185.699	2.075	1.706	1.294
+2	ok	18.050	2660	0	0	78.145	185.698	2.080	1.706	1.294
+3	ok	18.102	2668	0	0	78.345	185.700	2.080	1.706	1.294
+4	ok	18.051	2660	0	0	78.109	185.698	2.078	1.707	1.294
+5	ok	18.049	2660	0	0	78.086	185.699	2.078	1.706	1.294
+summary	median	18.051	min	18.049	max	18.102	ns_per_frame
+peak_rss_bytes	5057921024
+recenters	56691
+
+# bench b3 --book=v3 --counters
+run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	22.688	3344	1	0	98.217	148.253	2.479	2.499	2.032
+2	ok	22.659	3339	0	0	98.070	148.252	2.459	2.500	2.034
+3	ok	22.603	3331	0	0	97.811	148.252	2.411	2.501	2.036
+4	ok	22.647	3337	0	0	97.971	148.251	2.412	2.501	2.037
+5	ok	23.014	3392	0	0	99.310	148.275	2.429	2.501	2.035
+summary	median	22.659	min	22.603	max	23.014	ns_per_frame
+peak_rss_bytes	5057921024
+recenters	56691
+
+# bench b3 --book=v2b --counters
+run	b3	book	v2b	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	31.982	4713	1	0	138.050	177.499	3.260	3.364	2.982
+2	ok	31.853	4694	0	0	137.848	177.493	3.263	3.361	2.980
+3	ok	31.827	4690	0	0	137.720	177.486	3.272	3.362	2.980
+4	ok	31.726	4676	0	0	137.372	177.484	3.272	3.361	2.980
+5	ok	31.748	4679	0	0	137.477	177.485	3.268	3.363	2.981
+summary	median	31.827	min	31.726	max	31.982	ns_per_frame
+peak_rss_bytes	4976410624
+
+# bench b3 --book=v2 --counters
+run	b3	book	v2	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	41.434	6106	1	0	179.295	196.243	4.261	3.968	3.543
+2	ok	41.425	6105	0	0	179.266	196.241	4.246	3.971	3.545
+3	ok	41.391	6100	0	0	179.092	196.242	4.267	3.969	3.544
+4	ok	41.482	6113	0	0	179.487	196.242	4.241	3.970	3.544
+5	ok	41.416	6104	0	0	179.179	196.244	4.233	3.971	3.546
+summary	median	41.425	min	41.391	max	41.482	ns_per_frame
+peak_rss_bytes	4959600640
+
+# bench b3 --book=v1 --counters
+run	b3	book	v1	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	99.360	14644	2	77658680	430.428	649.987	4.087	6.494	5.896
+2	ok	99.435	14655	1	77658680	430.624	649.911	4.088	6.497	5.901
+3	ok	99.560	14673	0	77658680	431.120	649.924	4.077	6.497	5.901
+4	ok	99.365	14645	0	77658680	430.252	649.920	4.062	6.500	5.904
+5	ok	99.714	14696	0	77658680	431.517	649.940	4.079	6.500	5.902
+summary	median	99.435	min	99.360	max	99.714	ns_per_frame
+peak_rss_bytes	4964597760
+
+# bench b3 --book=v0 --counters
+run	b3	book	v0	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	212.418	31307	609	180436781	919.707	1234.676	7.902	12.961	12.165
+2	ok	213.138	31413	605	180436781	922.192	1234.748	7.942	12.983	12.181
+3	ok	212.355	31298	5	180436781	919.107	1234.452	7.924	12.976	12.178
+4	ok	212.730	31353	1	180436781	920.520	1234.470	7.949	12.980	12.179
+5	ok	212.636	31339	0	180436781	920.163	1234.436	7.927	12.980	12.179
+summary	median	212.636	min	212.355	max	213.138	ns_per_frame
+peak_rss_bytes	4724457472
+
+# bench b3 --book=v3 --counters
+run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	22.634	3335	1	0	97.926	148.250	2.467	2.498	2.034
+2	ok	22.588	3329	0	0	97.733	148.250	2.467	2.499	2.035
+3	ok	22.622	3334	0	0	97.846	148.253	2.490	2.498	2.034
+4	ok	22.661	3340	0	0	98.015	148.259	2.471	2.499	2.035
+5	ok	22.598	3330	0	0	97.761	148.252	2.463	2.499	2.036
+summary	median	22.622	min	22.588	max	22.661	ns_per_frame
+peak_rss_bytes	5057904640
+recenters	56691
+
+# bench b3 --book=v4 --counters
+run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	18.143	2674	1	0	78.489	185.700	2.100	1.706	1.294
+2	ok	18.089	2666	0	0	78.251	185.698	2.118	1.706	1.294
+3	ok	18.094	2666	0	0	78.274	185.700	2.117	1.707	1.295
+4	ok	18.120	2670	0	0	78.390	185.700	2.117	1.706	1.294
+5	ok	18.124	2671	0	0	78.401	185.700	2.115	1.707	1.295
+summary	median	18.120	min	18.089	max	18.143	ns_per_frame
+peak_rss_bytes	5057904640
+recenters	56691
+
+# bench b3 --book=v4 --digest --counters
+run	b3	book	v4	depth	8	digest	1	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	18.988	2798	0	0	82.152	216.587	2.017	1.689	1.279
+2	ok	19.004	2801	0	0	82.223	216.587	2.017	1.688	1.279
+3	ok	19.003	2800	0	0	82.228	216.587	2.018	1.688	1.279
+4	ok	19.084	2812	0	0	82.536	216.588	1.999	1.688	1.279
+5	ok	19.044	2806	0	0	82.387	216.589	1.994	1.689	1.279
+summary	median	19.004	min	18.988	max	19.084	ns_per_frame
+peak_rss_bytes	5057871872
+recenters	56691
+
+# bench b3 --book=v3 --tails
+run	b3	book	v3	depth	-	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	22.804	3361	1	0
+2	ok	22.817	3362	0	0
+3	ok	22.785	3358	0	0
+4	ok	22.788	3358	0	0
+5	ok	22.861	3369	0	0
+summary	median	22.804	min	22.785	max	22.861	ns_per_frame
+batch_of_64_ns	p50	1416	p99	2875	p99.9	10000	max	43166	batches	11514620
+peak_rss_bytes	5202378752
+recenters	56691
+
+# bench b3 --book=v4 --tails
+run	b3	book	v4	depth	8	digest	0	frames	147387197	updates	145599420
+trial	result	ns_per_frame	ms	minor_faults	allocations
+1	ok	18.267	2692	1	0
+2	ok	18.580	2738	0	0
+3	ok	18.339	2703	0	0
+4	ok	18.226	2686	0	0
+5	ok	18.341	2703	0	0
+summary	median	18.339	min	18.226	max	18.580	ns_per_frame
+batch_of_64_ns	p50	1083	p99	2458	p99.9	8791	max	58541	batches	11514620
+peak_rss_bytes	5202362368
+recenters	56691
+
+# bench b2 --book=v2b --counters
+run	b2	book	v2b	depth	-	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_update	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	34.090	1264	1	0	147.457	200.388	2.666	2.925	2.629
+2	ok	33.512	1242	0	0	144.963	198.364	2.675	2.925	2.629
+3	ok	33.279	1234	0	0	143.941	198.062	2.658	2.924	2.629
+4	ok	33.374	1237	0	0	144.384	198.009	2.656	2.925	2.629
+5	ok	34.167	1267	0	0	147.102	198.078	2.694	2.923	2.627
+summary	median	33.512	min	33.279	max	34.167	ns_per_update
+peak_rss_bytes	2863185920
+
+# bench b2 --book=v3 --counters
+run	b2	book	v3	depth	-	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_update	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	23.837	884	1	0	103.123	157.631	1.740	2.223	1.846
+2	ok	23.792	882	0	0	102.934	157.520	1.740	2.224	1.847
+3	ok	23.805	882	0	0	102.974	157.516	1.738	2.224	1.848
+4	ok	23.825	883	0	0	103.070	157.516	1.736	2.224	1.847
+5	ok	24.092	893	0	0	104.123	157.554	1.745	2.224	1.848
+summary	median	23.825	min	23.792	max	24.092	ns_per_update
+peak_rss_bytes	2944647168
+recenters	54217
+
+# bench b2 --book=v4 --counters
+run	b2	book	v4	depth	8	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_update	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	18.889	700	1	0	81.710	179.627	1.554	1.480	1.148
+2	ok	18.938	702	0	0	81.946	179.768	1.550	1.481	1.149
+3	ok	19.008	704	0	0	82.235	180.268	1.551	1.484	1.151
+4	ok	18.800	697	0	0	81.340	179.546	1.551	1.480	1.148
+5	ok	18.899	700	0	0	81.764	179.795	1.551	1.481	1.149
+summary	median	18.899	min	18.800	max	19.008	ns_per_update
+peak_rss_bytes	2944630784
+recenters	54217
+
+# bench b3 --book=v4 --depth=0 --counters
+run	b3	book	v4	depth	0	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	26.532	1021	1	0	114.793	200.522	2.394	1.896	1.531
+2	ok	26.505	1020	0	0	114.676	200.479	2.393	1.897	1.532
+3	ok	26.702	1027	0	0	115.460	200.503	2.399	1.894	1.529
+4	ok	26.544	1021	0	0	114.852	200.481	2.390	1.894	1.529
+5	ok	26.504	1020	0	0	114.697	200.464	2.390	1.896	1.531
+summary	median	26.532	min	26.504	max	26.702	ns_per_frame
+peak_rss_bytes	1757822976
+recenters	54217
+
+# bench b3 --book=v4 --depth=1 --counters
+run	b3	book	v4	depth	1	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	23.119	889	1	0	100.050	200.494	2.238	1.460	1.123
+2	ok	23.203	893	0	0	100.401	200.523	2.237	1.458	1.122
+3	ok	23.158	891	0	0	100.200	200.482	2.229	1.459	1.123
+4	ok	23.147	891	0	0	100.159	200.484	2.234	1.458	1.122
+5	ok	23.106	889	0	0	99.979	200.462	2.232	1.459	1.123
+summary	median	23.147	min	23.106	max	23.203	ns_per_frame
+peak_rss_bytes	1757822976
+recenters	54217
+
+# bench b3 --book=v4 --depth=2 --counters
+run	b3	book	v4	depth	2	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	21.648	833	1	0	93.667	200.520	2.160	1.443	1.111
+2	ok	21.625	832	0	0	93.552	200.471	2.159	1.441	1.110
+3	ok	21.620	832	0	0	93.541	200.464	2.158	1.442	1.111
+4	ok	21.592	831	0	0	93.409	200.479	2.160	1.442	1.111
+5	ok	21.586	830	0	0	93.387	200.478	2.160	1.442	1.110
+summary	median	21.620	min	21.586	max	21.648	ns_per_frame
+peak_rss_bytes	1757822976
+recenters	54217
+
+# bench b3 --book=v4 --depth=4 --counters
+run	b3	book	v4	depth	4	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	20.512	789	1	0	88.473	200.524	2.233	1.431	1.104
+2	ok	20.271	780	0	0	87.713	200.499	2.230	1.431	1.104
+3	ok	20.236	778	0	0	87.584	200.467	2.230	1.429	1.103
+4	ok	20.284	780	0	0	87.770	200.455	2.231	1.431	1.104
+5	ok	20.220	778	0	0	87.479	200.453	2.232	1.430	1.103
+summary	median	20.271	min	20.220	max	20.512	ns_per_frame
+peak_rss_bytes	1757822976
+recenters	54217
+
+# bench b3 --book=v4 --depth=8 --counters
+run	b3	book	v4	depth	8	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	19.580	753	1	0	84.684	200.498	2.106	1.433	1.110
+2	ok	19.593	754	0	0	84.751	200.459	2.107	1.433	1.110
+3	ok	19.573	753	0	0	84.681	200.457	2.107	1.434	1.110
+4	ok	19.578	753	0	0	84.704	200.469	2.107	1.432	1.109
+5	ok	19.613	754	0	0	84.838	200.480	2.107	1.434	1.110
+summary	median	19.580	min	19.573	max	19.613	ns_per_frame
+peak_rss_bytes	1757855744
+recenters	54217
+
+# bench b3 --book=v4 --depth=16 --counters
+run	b3	book	v4	depth	16	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	19.535	751	1	0	84.510	200.497	2.142	1.446	1.126
+2	ok	19.535	752	0	0	84.497	200.500	2.135	1.446	1.125
+3	ok	19.574	753	0	0	84.676	200.494	2.135	1.446	1.125
+4	ok	19.512	751	0	0	84.431	200.454	2.134	1.446	1.125
+5	ok	19.662	756	0	0	85.024	200.455	2.135	1.446	1.125
+summary	median	19.535	min	19.512	max	19.662	ns_per_frame
+peak_rss_bytes	1757839360
+recenters	54217
+
+# bench b3 --book=v4 --depth=31 --counters
+run	b3	book	v4	depth	31	digest	0	frames	38493820	updates	37086847
+trial	result	ns_per_frame	ms	minor_faults	allocations	FIXED_CYCLES	FIXED_INSTRUCTIONS	ARM_BR_MIS_PRED	ARM_L1D_CACHE_REFILL	ARM_L1D_CACHE_LMISS_RD
+1	ok	19.603	754	1	0	84.804	200.496	2.146	1.490	1.170
+2	ok	19.543	752	0	0	84.545	200.541	2.145	1.488	1.169
+3	ok	19.587	753	0	0	84.731	200.449	2.146	1.489	1.170
+4	ok	19.539	752	0	0	84.554	200.448	2.147	1.489	1.170
+5	ok	19.580	753	0	0	84.699	200.449	2.152	1.489	1.170
+summary	median	19.580	min	19.539	max	19.603	ns_per_frame
+peak_rss_bytes	1757822976
+recenters	54217
+
