@@ -373,7 +373,7 @@ int main(int argc, char** argv) try {
     else if (a.starts_with("--reference=")) o.reference = a.substr(12);
     else die("unknown option " + std::string(a));
   }
-  if (o.digest && o.mode == "b1") die("--digest needs b2 or b3");
+  if (o.digest && o.mode == "b1") die("--digest needs b2, b3 or b4");
   if (o.tails && o.mode != "b3") die("--tails needs b3");
   if (o.depth > 31) die("--depth must be at most 31");
   if (o.mode == "b4") {
