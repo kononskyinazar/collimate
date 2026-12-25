@@ -271,6 +271,7 @@ struct Bench {
           return n;
         }
         if (ahead) {
+          if (!opt.tails && d == kDistance) return scan_ahead(window, book, consume).value_or(0);  // a constant distance is faster
           if (!opt.tails) return scan_ahead(window, book, consume, d).value_or(0);
           u64 frame = 0;
           stamps[0] = ticks();

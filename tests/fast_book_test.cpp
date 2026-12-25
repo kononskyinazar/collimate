@@ -91,6 +91,16 @@ int main() {
   CHECK(pool.partitioned({false, true, false, false}));
   CHECK(!pool.partitioned({false, true, true, false}));   // slot 2 is live and free
   CHECK(!pool.partitioned({false, false, false, false}));  // slot 1 is neither
+  CHECK(!pool.partitioned({false, true, false, true}));    // slot 3 is live and was never given out
+
+  // A new or cleared pool gives out every slot once, in order. Then it is full, and only an alloc that takes a slot aborts.
+  for (int round = 0; round < 2; ++round) {
+    pool.clear();
+    CHECK(pool.partitioned({false, false, false, false}));
+    for (u32 i = 1; i <= 3; ++i) CHECK(pool.alloc("level") == i);
+    CHECK(pool.free_head() == 0 && pool.partitioned({false, true, true, true}));
+    pool.alloc_if(false, "level");
+  }
 
   // Exercise capacity before any caller can dereference an out-of-range index.
   CHECK(aborts([] {
@@ -120,12 +130,11 @@ int main() {
   CHECK(!v3_aborts(4, {100'000, 99'900, 99'800, 900'000}));
   CHECK(v3_aborts(3, {100'000, 99'900, 99'800, 900'000}));
 
-  // Exercise cold tail-call paths in FastBook (spill, non-tail, overflow erase on replace, full/partial reduce).
+  // The rare paths in one short trace: spill, non-tail insert, an overflow level emptied by a replace, full and partial fills.
   {
     V3Book<DigestSink, 64> book({16, 16, 4, 16}, RingRefIndex(16, 4));  // 16-slot ring forces collisions
     V0Book<DigestSink> v0(4);
     auto step = [&](const Event& e) { CHECK(apply(v0, e) && apply(book, e) && book.consistent()); };
-    // Prime both order and level free lists so fast paths are active.
     step({1, 0, 5, 10'000, 1, 'A', kBid});
     step({1, 0, 0, 0, 1, 'D', 0});
     // Non-tail insert (ref 20 then ref 10 at the same price).
@@ -135,7 +144,7 @@ int main() {
     step({26, 0, 3, 10'100, 1, 'A', kBid});
     step({10, 1, 2, 0, 1, 'E', 0});          // partial fill from spill
     step({10, 2, 5, 10'000, 1, 'C', 1});     // full fill from spill
-    // Sub-penny overflow add, then replace emptying the overflow level (replace_after_ov_erase), then spill replace.
+    // Sub-penny overflow add, then replace emptying the overflow level , then spill replace.
     step({42, 0, 4, 10'050, 1, 'A', kBid});  // collides with 26 (slot 10), sits in overflow
     step({42, 50, 6, 10'200, 1, 'U', 0});    // ring hit, empties overflow level, places in window
     step({26, 60, 8, 10'250, 1, 'U', 0});    // spill hit replace into overflow

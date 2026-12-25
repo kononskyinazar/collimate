@@ -112,14 +112,13 @@ int diff(wire::Bytes bytes) {
   return ok && v0.violations().total() == 0 && rec ? 0 : 1;
 }
 
-int sharded(wire::Bytes bytes) {
-  constexpr u32 kShards = 9;
-  const u32 parts = default_partitions(kShards);
-  Sharded<ShardBook<DigestSink>, FrameCheck> v5(kShards, parts, [&](u32 p) { return shard_book<DigestSink>(kDayCaps, p, parts); });
+int sharded(wire::Bytes bytes, u32 workers) {
+  const u32 parts = default_partitions(workers);
+  Sharded<ShardBook<DigestSink>, FrameCheck> v5(workers, parts, [&](u32 p) { return shard_book<DigestSink>(kDayCaps, p, parts); });
   const ShardedReport r = verify_sharded(bytes, kDayCaps.locates, v5, kWalkEvery);
   if (!r.frames) return failed(r.frames.error());
   if (r.mismatch) std::printf("MISMATCH v5: %s\n", r.mismatch);
-  std::printf("frames\t%llu\ncuts\t%llu\nmismatches\t%d\nlive_orders\t%llu\ndigest\t%016llx\nframes_per_worker", ull(*r.frames),
+  std::printf("frames\t%llu\ncuts\t%llu\nmismatches\t%d\nlive_orders\t%llu\ndigest\t%016llx\nframes_per_partition", ull(*r.frames),
               ull(r.cuts), r.mismatch != nullptr, ull(r.live_orders), ull(r.digest));
   for (const u64 n : r.shard_frames) std::printf("\t%llu", ull(n));
   std::printf("\n");
@@ -131,7 +130,7 @@ int sharded(wire::Bytes bytes) {
 int main(int argc, char** argv) {
   const std::string_view book = argc == 3 ? argv[1] : "";
   if (!book.starts_with("--book=")) {
-    std::fputs("usage: replay --book=v0|v1|v2|v2b|v3|v4|v5|diff FILE\n", stderr);
+    std::fputs("usage: replay --book=v0|v1|v2|v2b|v3|v4|v5|v5x9|diff FILE\n", stderr);
     return 2;
   }
   const Mapping map(argv[2]);
@@ -139,7 +138,8 @@ int main(int argc, char** argv) {
   const std::string_view name = book.substr(7);
   const Caps& c = kDayCaps;
   if (name == "diff") return diff(bytes);
-  if (name == "v5") return sharded(bytes);
+  if (name == "v5") return sharded(bytes, 3);  // workers
+  if (name == "v5x9") return sharded(bytes, 9);
   if (name == "v0") return run(bytes, V0Book<DigestSink>(c.locates));
   if (name == "v1") return run(bytes, V1Book<DigestSink>(c));
   if (name == "v2") return run(bytes, V2Book<DigestSink>(c));

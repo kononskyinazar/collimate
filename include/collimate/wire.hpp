@@ -361,27 +361,26 @@ Result scan(Bytes bytes, C&& consume) {
 // For a caller that has found where a frame starts (at f, with all of it readable) and dispatches
 // on the tag itself. Returns false on a framing error or consumer rejection; scan_from on the same
 // frame with a rejecting consumer names the fault without calling consume again.
+namespace detail {
+template <class M, class C>
+[[gnu::always_inline]] inline bool step_as(const std::byte* f, C& consume) {
+  const std::byte* const p = f + 2;
+  if (load_be<u16>(f) != M::length || !side_ok<M>(p) || !printable_ok<M>(p)) [[unlikely]] return false;
+  const M view = Access::make<M>(p);  // an lvalue, as in scan_from
+  return consume(view);
+}
+}  // namespace detail
+
 template <class M, class C>
 [[gnu::noinline]] bool step_as(const std::byte* f, C& consume) {
-  const std::byte* const p = f + 2;
-  if (detail::load_be<u16>(f) != M::length || !detail::side_ok<M>(p) || !detail::printable_ok<M>(p)) [[unlikely]]
-    return false;
-  const M view = detail::Access::make<M>(p);  // an lvalue, as in scan_from
-  return consume(view);
+  return detail::step_as<M>(f, consume);
 }
 
 template <class C>
 [[gnu::noinline]] bool step(const std::byte* f, C& consume) {
-  const std::byte* const p = f + 2;
-  switch (static_cast<char>(*p)) {
-#define COLLIMATE_WIRE_CASE(M)                                                             \
-  case M::tag: {                                                                           \
-    if (detail::load_be<u16>(f) != M::length || !detail::side_ok<M>(p) ||                  \
-        !detail::printable_ok<M>(p)) [[unlikely]]                                          \
-      return false;                                                                        \
-    const M view = detail::Access::make<M>(p);                                             \
-    return consume(view);                                                                  \
-  }
+  switch (static_cast<char>(f[2])) {
+#define COLLIMATE_WIRE_CASE(M) \
+  case M::tag: return detail::step_as<M>(f, consume);
     COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CASE)
 #undef COLLIMATE_WIRE_CASE
     default: return false;

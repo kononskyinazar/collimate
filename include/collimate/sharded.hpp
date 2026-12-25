@@ -1,6 +1,6 @@
 #pragma once
-// v5: one router and W workers over P partitions. Each partition runs an unmodified v4 book
-// on its share of the symbols (SPEC §5.6). Any free worker claims any partition that has chunks.
+// v5: one router and W workers over P partitions. Each partition runs v4's loop on a book of its own
+// with its share of the symbols (SPEC §5.6). Any free worker claims any partition that has chunks.
 #if defined(__APPLE__)
 #include <pthread.h>
 #endif
@@ -19,6 +19,7 @@
 
 #include "collimate/fast_book.hpp"
 #include "collimate/lookahead.hpp"
+#include "collimate/tick_book.hpp"
 #include "collimate/types.hpp"
 #include "collimate/wire.hpp"
 
@@ -70,7 +71,7 @@ constexpr u32 default_partitions(u32 workers) noexcept {
 }
 
 template <Sink S = NullSink, u32 W = 1024>
-using ShardBook = FastBook<ShardRefIndex, DenseLadder<W>, S, ShardLocates>;
+using ShardBook = TickBook<S, W, ShardLocates>;
 
 // The empty book of partition p.
 template <Sink S = NullSink>
@@ -220,8 +221,8 @@ class Sharded {
     return chunk;
   }
 
-  // Checks only what routing needs: a whole frame that has a locate and fits the copy.
-  // The worker's scan checks the rest, so every frame gets every check once.
+  // The router bounds the copy by the low length byte. The worker checks the
+  // full length against the tag, which also rejects a nonzero high byte.
   bool route(wire::Bytes bytes) noexcept {
     struct Cursor {
       std::byte* to;
@@ -246,7 +247,7 @@ class Sharded {
       ++c.tail;
       publish(p);
     };
-    auto next_chunk = [&](u32 p) {
+    auto next_chunk = [&] [[gnu::noinline]] (u32 p) {
       finish(p);
       return start(p);
     };
@@ -254,32 +255,48 @@ class Sharded {
       open[p].tail = 0;
       if (!start(p)) return false;
     }
+    const u8* const part_of = part_of_.data();
     // kRoom: the input has kCopy readable bytes at this frame, so the copy can have a fixed size.
-    auto frame = [&]<bool kRoom>(const std::byte* at, std::size_t left) -> std::size_t {
-      const std::size_t size = 2u + std::to_integer<std::size_t>(at[1]);
-      if ((at[0] != std::byte{0}) | (size < 5) | (size > (kRoom ? kCopy : std::min(kCopy, left)))) [[unlikely]] return 0;
+    auto frame = [&]<bool kRoom>(const std::byte* at, std::size_t size) {
+      if (size - 5 > kCopy - 5) [[unlikely]] return false;
       u16 raw;
       std::memcpy(&raw, at + 3, sizeof raw);
-      const u32 p = part_of_[raw];
-      if (open[p].to > open[p].last && !next_chunk(p)) [[unlikely]] return 0;
+      const u32 p = part_of[raw];
+      if (open[p].to > open[p].last && !next_chunk(p)) [[unlikely]] return false;
       std::byte* const to = open[p].to;
       if constexpr (kRoom) {
-        std::memcpy(to, at, 40);  // 95% of frames end here
-        if (size > 40) [[unlikely]] std::memcpy(to + 40, at + 40, kCopy - 40);
+        std::memcpy(to, at, 48);
+        if (size > 48) [[unlikely]] std::memcpy(to + 48, at + 48, kCopy - 48);
       } else {
         std::memcpy(to, at, size);
       }
       open[p].to = to + size;
-      return size;
+      return true;
     };
     const std::byte* at = bytes.data();
-    std::size_t left = bytes.size();
-    while (left != 0) {
-      if (left < 5) [[unlikely]] return false;
-      const std::size_t size = left >= kCopy ? frame.template operator()<true>(at, left) : frame.template operator()<false>(at, left);
-      if (size == 0) [[unlikely]] return false;
+    const std::byte* const end = at + bytes.size();
+    // Read four lengths before any stores. The offsets account for the two-byte
+    // headers, so each dependent step only adds the payload length. Even 0xff
+    // in each low byte cannot take the reads past the end.
+    while (end - at >= 4 * 257) {
+      const auto a = std::to_integer<std::size_t>(at[1]);
+      const auto* b0 = at + a;
+      const auto b = std::to_integer<std::size_t>(b0[3]);
+      const auto* c0 = b0 + b;
+      const auto c = std::to_integer<std::size_t>(c0[5]);
+      const auto* d0 = c0 + c;
+      const auto d = std::to_integer<std::size_t>(d0[7]);
+      if (!frame.template operator()<true>(at, a + 2) || !frame.template operator()<true>(b0 + 2, b + 2) ||
+          !frame.template operator()<true>(c0 + 4, c + 2) || !frame.template operator()<true>(d0 + 6, d + 2))
+        return false;
+      at = d0 + d + 8;
+    }
+    while (at != end) {
+      const auto left = std::size_t(end - at);
+      if (left < 5) return false;
+      const auto size = 2 + std::to_integer<std::size_t>(at[1]);
+      if (size > left || !frame.template operator()<false>(at, size)) return false;
       at += size;
-      left -= size;
     }
     for (u32 p = 0; p < size(); ++p)
       if (open[p].to != open[p].chunk->data.data()) finish(p);
