@@ -5,7 +5,9 @@ usage: experiments.py [--rounds N] [--trials N] [--list] [NAME-FILTER ...]
 
 Each variant patches a copy of the headers and bench. All builds finish before the first run.
 Runs go one at a time, and each round runs the shipped code next to its variants. bench checks
-every trial against v0, so a variant with a wrong book fails instead of getting a time.
+every trial against v0, so a variant with a wrong book fails instead of getting a time. Two
+rows check less. The L2 book has no queues to walk, so only its running digest is checked.
+The router limit has no book, so only its frame count is checked.
 """
 import argparse
 import collections
@@ -82,7 +84,7 @@ def tests_first(*messages):
 
 V4, V4_DIGEST, V2B, V5 = ["b3", "--book=v4"], ["b3", "--book=v4", "--digest"], ["b3", "--book=v2b"], ["b4"]
 Variant = collections.namedtuple("Variant", "name base edits flags", defaults=[(), ()])
-NO_BOOK = "const wire::Result r = scan_ahead(bytes, s.book, consume);"
+NO_BOOK = "const wire::Result r = scan_ahead(bytes, s.book, step);"
 VARIANTS = [
     Variant("W=64", V4, window(64)),
     Variant("W=256", V4, window(256)),
@@ -115,7 +117,7 @@ VARIANTS = [
     Variant("v5, 2^20 reference slots", V5, ring_bits(20)),
     Variant("v5, FlatRefIndex, no hints", V5, [
         (BENCH, "Sharded<V3Book<S>> v5(n, [&] { return V3Book<S>(", "using Flat = FastBook<FlatRefIndex, DenseLadder<1024>, S>; Sharded<Flat> v5(n, [&] { return Flat("),
-        (SHARD, NO_BOOK, "const wire::Result r = wire::scan(bytes, consume);")]),
+        (SHARD, NO_BOOK, "const wire::Result r = wire::scan(bytes, step);")]),
     # Limits, not candidates: they skip the book, so bench does not check one.
     Variant("limit: v5 router, workers discard", V5, [
         (SHARD, NO_BOOK, "u64 n = 0; for (std::size_t at = 0; at < bytes.size(); ++n) at += 2u + wire::detail::load_be<u16>(&bytes[at]); const wire::Result r = n;"),
@@ -163,7 +165,7 @@ def time_one(exe, mode, trials):
     r = subprocess.run([exe, *mode, f"--bytes={WINDOW}", f"--trials={trials}", f"--reference={ROOT / 'bench' / 'reference.tsv'}", FILE],
                        capture_output=True, text=True)
     for line in r.stdout.splitlines():
-        if line.startswith("summary\tmedian"):
+        if r.returncode == 0 and line.startswith("summary\tmedian"):
             return float(line.split("\t")[2])
     sys.exit(f"{mode} failed:\n{r.stdout[-800:]}{r.stderr[-800:]}")
 
@@ -185,12 +187,11 @@ def main():
             exes = list(pool.map(lambda j: (build_pgo if "PGO" in j[1].flags else build)(
                 tmp, j[0], j[1].edits, [f for f in j[1].flags if f != "PGO"]), enumerate(jobs)))
         times = collections.defaultdict(list)
-        for _ in range(args.rounds):
+        for i in range(args.rounds):
             for mode in dict.fromkeys(tuple(v.base) for v in chosen):
-                times[mode].append(time_one(exes[0], mode, args.trials))
-                for v, exe in zip(chosen, exes[1:]):
-                    if tuple(v.base) == mode:
-                        times[v.name].append(time_one(exe, mode, args.trials))
+                runs = [(mode, exes[0]), *((v.name, exe) for v, exe in zip(chosen, exes[1:]) if tuple(v.base) == mode)]
+                for name, exe in runs[::-1] if i % 2 else runs:  # so that drift favours neither side
+                    times[name].append(time_one(exe, mode, args.trials))
     show = lambda t: f"{sorted(t)[len(t) // 2]:.2f}\t{min(t):.2f}\t{max(t):.2f}"
     print("variant\tns_per_frame\tmin\tmax\tshipped\tmin\tmax")
     for v in chosen:

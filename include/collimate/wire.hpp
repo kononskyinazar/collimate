@@ -50,6 +50,7 @@ class Message : public Header {
   static constexpr u16 length = Len;
   static constexpr unsigned side_at = 0;
   static constexpr unsigned printable_at = 0;
+  Bytes payload() const noexcept { return {p_, length}; }
 
  protected:
   template <class T, unsigned I>

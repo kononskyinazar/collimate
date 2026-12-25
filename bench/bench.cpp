@@ -309,7 +309,10 @@ struct Bench {
       u64 live = 0, digest = 0;
       for (u32 s = 0; s < n; ++s) {
         v5.book(s).walk([&](const OrderRow&) { ++live; });
-        digest += walk_digest(v5.book(s));
+        const u64 walked = walk_digest(v5.book(s));
+        if constexpr (requires { v5.book(s).sink().value(); })
+          if (v5.book(s).sink().value() != walked) return false;
+        digest += walked;
       }
       return live == want.live_orders && digest == want.digest;
     };

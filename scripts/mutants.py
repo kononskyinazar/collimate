@@ -95,9 +95,11 @@ MUTANTS = [
     ("trial may allocate", MEASURE, ': forbidden_allocations ? "allocated"', "", TRIAL, "allocated"),
     ("trial may be wrong", MEASURE, ': !correct              ? "wrong result"', "", TRIAL, "wrong result"),
     # v5
-    ("router drops the last chunk", SHARDED, "if (open[s]->size != 0 && !next_chunk(s)) return false;", "open[s]->size = 0;", SHARDS, "!r.mismatch"),
+    ("router drops the last chunk", SHARDED, "if (open[s]->size != 0 && !next_chunk(s)) return false;", "open[s]->size = 0;", SHARDS, "!once.mismatch"),
     ("router reads the wrong field", SHARDED, "shard_of(wire::detail::load_be<u16>(at + 3), shards)", "shard_of(wire::detail::load_be<u16>(at + 5), shards)", SHARDS, "!r.mismatch"),
     ("router copies stale bytes", SHARDED, "else std::memcpy(to, at, size);", "", SHARDS, "CHECK"),
+    ("router changes a control frame", SHARDED, "      open[s]->size += size;", "      if (to[2] == std::byte{'S'}) to[6] ^= std::byte{1};\n      open[s]->size += size;", SHARDS, "!r.mismatch"),
+    ("worker decodes half of a chunk twice", SHARDED, "const wire::Result r = scan_ahead(bytes, s.book, step);", "wire::Result r = 0; for (int i = 0; i < 2 && r; ++i) if (const auto half = scan_ahead(bytes.first(bytes.size() / 2), s.book, step)) r = *r + *half; else r = half;", SHARDS, "!once.mismatch"),
     ("worker keeps the last run's count", SHARDED, "      s->frames = 0;\n", "", SHARDS, "!r.mismatch"),
     # the checker
     ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "probe: fill"),

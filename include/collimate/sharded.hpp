@@ -74,7 +74,7 @@ class ChunkRing {
 };
 
 struct NoObserver {
-  void on_chunk(wire::Bytes) noexcept {}
+  void on_message(const auto&) noexcept {}
 };
 
 // Caps for one of S shards: its share of the day plus half again for uneven symbols.
@@ -195,12 +195,12 @@ class Sharded {
   bool drain(Shard& s) noexcept {
     auto rest = [](const auto&) { return true; };
     auto consume = wire::book_consumer(s.book, rest);
+    auto step = [&](const auto& m) { return s.observer.on_message(m), consume(m); };
     while (const ChunkRing::Chunk* c = s.ring.front(stop_)) {
       if (c->size == 0) return true;
       const wire::Bytes bytes{c->data.data(), c->size};
-      const wire::Result r = scan_ahead(bytes, s.book, consume);
+      const wire::Result r = scan_ahead(bytes, s.book, step);
       if (!r) return false;
-      s.observer.on_chunk(bytes);
       s.frames += *r;
       s.ring.pop();
     }

@@ -42,6 +42,15 @@ int main() {
     for (const u32 n : locates) CHECK(n > 9'000 / shards && n < 11'000 / shards);
   }
 
+  // Two orders that come and go. A worker that decodes the first pair twice and never the
+  // second ends with the right count and the right, empty book.
+  {
+    Sharded<Small, FrameCheck> v5(1, small);
+    const auto pairs = encode({{1, 0, 5, 500, 1, 'A', 0}, {1, 0, 0, 0, 1, 'D', 0}, {2, 0, 5, 500, 1, 'A', 0}, {2, 0, 0, 0, 1, 'D', 0}});
+    const auto once = verify_sharded(pairs, kTraceLocates, v5, 4);
+    CHECK(once.frames == wire::Result(4) && !once.mismatch);
+  }
+
   // More than one ring of chunks, so the router also waits for the workers.
   const auto day = encode(make_trace(1, 120'000));
   CHECK(day.size() > 3 * 1024 * 1024);

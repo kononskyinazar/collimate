@@ -2,7 +2,6 @@
 // Checks v5 against v0 (SPEC §5.6): the frames every worker got, then all books at common cuts.
 #include <algorithm>
 #include <cstddef>
-#include <cstring>
 #include <expected>
 #include <vector>
 
@@ -14,19 +13,16 @@
 
 namespace collimate {
 
-// Filters the file for one shard and compares it with what that worker consumed.
+// Filters the file for one shard and compares it with what that worker decoded.
 struct FrameCheck {
   wire::Bytes file;  // v0 has accepted these frames, so their lengths are good
   u32 shard = 0, shards = 1;
   std::size_t at = 0;
   bool same = true;
 
-  void on_chunk(wire::Bytes got) noexcept {
-    while (same && !got.empty()) {
-      const wire::Bytes want = next();
-      same = !want.empty() && want.size() <= got.size() && std::memcmp(want.data(), got.data(), want.size()) == 0;
-      if (same) got = got.subspan(want.size());
-    }
+  void on_message(const auto& m) noexcept {
+    const wire::Bytes want = next();  // with its length prefix, or empty at the end
+    same = same && !want.empty() && std::ranges::equal(want.subspan(2), m.payload());
   }
   // True if the worker got all of its frames and nothing else.
   bool finished() noexcept { return same && next().empty(); }
