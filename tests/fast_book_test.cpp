@@ -119,4 +119,29 @@ int main() {
   // Three window levels, then a price far above them recenters all four.
   CHECK(!v3_aborts(4, {100'000, 99'900, 99'800, 900'000}));
   CHECK(v3_aborts(3, {100'000, 99'900, 99'800, 900'000}));
+
+  // Exercise cold tail-call paths in FastBook (spill, non-tail, overflow erase on replace, full/partial reduce).
+  {
+    V3Book<DigestSink, 64> book({16, 16, 4, 16}, RingRefIndex(16, 4));  // 16-slot ring forces collisions
+    V0Book<DigestSink> v0(4);
+    auto step = [&](const Event& e) { CHECK(apply(v0, e) && apply(book, e) && book.consistent()); };
+    // Prime both order and level free lists so fast paths are active.
+    step({1, 0, 5, 10'000, 1, 'A', kBid});
+    step({1, 0, 0, 0, 1, 'D', 0});
+    // Non-tail insert (ref 20 then ref 10 at the same price).
+    step({20, 0, 5, 10'000, 1, 'A', kBid});
+    step({10, 0, 7, 10'000, 1, 'A', kBid});
+    // Ring collision (refs 10 and 26 share slot 10 in a 16-slot ring) -> spill insert, spill reduce, spill del.
+    step({26, 0, 3, 10'100, 1, 'A', kBid});
+    step({10, 1, 2, 0, 1, 'E', 0});          // partial fill from spill
+    step({10, 2, 5, 10'000, 1, 'C', 1});     // full fill from spill
+    // Sub-penny overflow add, then replace emptying the overflow level (replace_after_ov_erase), then spill replace.
+    step({42, 0, 4, 10'050, 1, 'A', kBid});  // collides with 26 (slot 10), sits in overflow
+    step({42, 50, 6, 10'200, 1, 'U', 0});    // ring hit, empties overflow level, places in window
+    step({26, 60, 8, 10'250, 1, 'U', 0});    // spill hit replace into overflow
+    step({60, 0, 0, 0, 1, 'D', 0});          // ring hit del emptying overflow level
+    step({50, 3, 6, 0, 1, 'E', 0});          // full fill from ring
+    CHECK_EQ(book.sink().value(), v0.sink().value());
+    CHECK_EQ(walk_digest(book), walk_digest(v0));
+  }
 }

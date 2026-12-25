@@ -57,15 +57,16 @@ class ShardLocates {
 
 // Caps for one of P partitions: its share of the day plus headroom for uneven symbols.
 constexpr Caps shard_caps(const Caps& day, u32 shards) noexcept {
-  const u64 mult = shards <= 8 ? 3 : shards <= 24 ? 15 : 24;
-  const u64 div = shards <= 8 ? 2 : 8;
+  const u64 mult = shards <= 12 ? 3 : shards <= 24 ? 15 : 24;
+  const u64 div = shards <= 12 ? 2 : 8;
   auto share = [&](u32 n) { return u32(std::min<u64>(n, std::max<u64>(4096, u64(n) * mult / (div * shards)))); };
   return {share(day.orders), share(day.levels), day.locates, day.levels_per_side};
 }
 
-// More partitions than workers, so that fast cores take more of them. Each one adds a reference ring.
+// More partitions than workers, so that fast cores take more of them and the router finds one to
+// help with. Each one adds a reference ring.
 constexpr u32 default_partitions(u32 workers) noexcept {
-  return workers <= 1 ? 1u : std::min(64u, workers * 2u);
+  return workers <= 1 ? 1u : std::min(64u, workers * (workers <= 4 ? 3u : 2u));
 }
 
 template <Sink S = NullSink, u32 W = 1024>
@@ -75,14 +76,14 @@ using ShardBook = FastBook<ShardRefIndex, DenseLadder<W>, S, ShardLocates>;
 template <Sink S = NullSink>
 ShardBook<S> shard_book(const Caps& day, u32 p, u32 parts) {
   const Caps caps = shard_caps(day, parts);
-  return {caps, ShardRefIndex(caps.orders), {}, {p, parts}};
+  return {caps, ShardRefIndex(caps.orders, parts <= 9 ? 23 : 22), {}, {p, parts}};
 }
 
 struct NoObserver {
   void on_message(const auto&) noexcept {}
 };
 
-template <class Book, class Observer = NoObserver, std::size_t kChunk = 64 * 1024>
+template <class Book, class Observer = NoObserver, std::size_t kChunk = 128 * 1024>
 class Sharded {
  public:
   static constexpr u32 kMaxShards = 16;
@@ -122,8 +123,12 @@ class Sharded {
       s.frames = 0;
     }
     wake();
-    if (route(bytes)) routed_.store(true, std::memory_order_release);
-    else stop_.store(true, std::memory_order_release);
+    if (route(bytes)) {
+      routed_.store(true, std::memory_order_release);
+      if (!run_worker(0)) stop_.store(true, std::memory_order_release);
+    } else {
+      stop_.store(true, std::memory_order_release);
+    }
     while (running_.load(std::memory_order_acquire) != 0) std::this_thread::yield();
     if (stop_.load(std::memory_order_acquire)) return std::nullopt;
     u64 frames = 0;
@@ -146,6 +151,7 @@ class Sharded {
 
  private:
   static constexpr std::size_t kCopy = 64;  // the router copies this much for any frame
+  static constexpr u32 kHelp = 4;  // chunks the router applies before it looks for a free one again
   static constexpr u32 kPool = 512;  // chunks shared by all partitions, each of which has one open
   static_assert(kPool > kMaxPartitions && kPool % 64 == 0);
 
@@ -191,8 +197,15 @@ class Sharded {
       ready_.fetch_or(u64{1} << p, std::memory_order_release);
   }
 
-  // Router only. The lowest free chunk, which is likely still in a cache. Waits for the workers
-  // if there is none, and returns kPool after an error.
+  // Router only. Applies a few chunks of one partition, as a worker would.
+  void help() noexcept {
+    const u64 ready = ready_.load(std::memory_order_acquire), bit = ready & -ready;
+    if (ready == 0 || !(ready_.fetch_and(~bit, std::memory_order_acquire) & bit)) return;
+    if (!drain(u32(std::countr_zero(bit)), kHelp)) stop_.store(true, std::memory_order_release);
+  }
+
+  // Router only. The lowest free chunk, which is likely still in a cache. If there is none, the
+  // workers are behind, so the router helps them. Returns kPool after an error.
   u32 take_chunk() noexcept {
     u32 chunk = kPool;
     wait([&] {
@@ -201,6 +214,7 @@ class Sharded {
           chunk = w * 64 + u32(std::countr_zero(f));
           free_[w].fetch_and(~(f & -f), std::memory_order_relaxed);
         }
+      if (chunk == kPool) help();
       return chunk != kPool;
     });
     return chunk;
@@ -299,13 +313,16 @@ class Sharded {
       const u64 bit = u64{1} << p;
       if (!(ready_.fetch_and(~bit, std::memory_order_acquire) & bit)) continue;  // another worker has it
       idle = 0;
-      if (!drain(shards_[p])) return false;
+      if (!drain(p)) return false;
     }
     return true;
   }
 
-  // Needs ownership of s, and gives it up when no chunk is queued. Leaves early after an error.
-  bool drain(Shard& s) noexcept {
+  // Needs ownership of p. Gives it up when no chunk is queued or after `most` chunks. In the second
+  // case the partition goes back to ready_. Leaves early after an error, and returns false if the
+  // book rejected an update.
+  bool drain(u32 p, u32 most = ~u32{0}) noexcept {
+    Shard& s = shards_[p];
     auto rest = [](const auto&) { return true; };
     auto consume = wire::book_consumer(s.book, rest);
     auto step = [&](const auto& m) { return s.observer.on_message(m), consume(m); };
@@ -316,7 +333,9 @@ class Sharded {
       if (!r) return false;
       s.frames += *r;
       free_[chunk / 64].fetch_or(u64{1} << (chunk % 64), std::memory_order_release);
-    } while (s.queued.fetch_sub(1, std::memory_order_acq_rel) != 1 && !stop_.load(std::memory_order_relaxed));
+      if (s.queued.fetch_sub(1, std::memory_order_acq_rel) == 1) return true;
+    } while (--most != 0 && !stop_.load(std::memory_order_relaxed));
+    ready_.fetch_or(u64{1} << p, std::memory_order_release);
     return true;
   }
 

@@ -54,10 +54,30 @@ void stress(Index index, u64 seed, u64 low_mask) {
 int main() {
   for (const u64 low_mask : {u64{0xFFFFFFFF}, u64{0xFF}, u64{0}}) {
     stress(FlatRefIndex(kLive), 1, low_mask);
+    stress(FlatRefIndex(kLive, true), 8, low_mask);
+    stress(RingRefIndex(kLive, 2), 6, low_mask);
     stress(RingRefIndex(kLive, 6), 2, low_mask);
     stress(RingRefIndex(kLive, 12), 3, low_mask);
+    stress(ShardRefIndex(kLive, 2), 7, low_mask);
     stress(ShardRefIndex(kLive, 6), 4, low_mask);
     stress(ShardRefIndex(kLive, 12), 5, low_mask);
+  }
+
+  // Closed XOR group: 8 colliding refs fit in the group, a 9th spills, and a neighbour
+  // home displacing an evicted entry keeps every live ref reachable.
+  {
+    std::vector<Order> gpool(12);
+    RingRefIndex g(12, 6);
+    for (u32 i = 1; i <= 9; ++i) {
+      gpool[i].ref = u64(i) * 64;  // all map to slot 0
+      CHECK(g.insert(gpool[i].ref, i, gpool.data()));
+    }
+    gpool[10].ref = 1;  // home slot 1, displaces whoever sits in 0 ^ 1
+    CHECK(g.insert(gpool[10].ref, 10, gpool.data()));
+    CHECK_EQ(g.count(), 10u);
+    for (u32 i = 1; i <= 10; ++i) CHECK_EQ(g.find(gpool[i].ref, gpool.data()), i);
+    for (u32 i = 1; i <= 10; ++i) CHECK_EQ(g.take(gpool[i].ref, gpool.data()), i);
+    CHECK_EQ(g.count(), 0u);
   }
 
   std::vector<Order> pool(3);

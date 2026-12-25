@@ -57,11 +57,20 @@ class Pool {
 
   // The slot that the next alloc returns. At full capacity it is out of range, and alloc aborts.
   u32 peek() const noexcept { return free_ ? free_ : bump_; }
+  u32 free_head() const noexcept { return free_; }
+  [[gnu::always_inline]] u32 pop_free() noexcept {
+    const u32 i = free_;
+    free_ = v_[i].*Link;
+    return i;
+  }
+  [[gnu::always_inline]] void pop_free_if(u32 head, bool used) noexcept {
+    const u32 next = v_[head].*Link;
+    free_ = used ? next : head;
+  }
   // Takes the peeked slot if used. Does not branch on used.
   void alloc_if(bool used, const char* what) noexcept {
     if (free_) [[likely]] {
-      const u32 next = v_[free_].*Link;
-      free_ = used ? next : free_;
+      pop_free_if(free_, used);
     } else {
       if (used && bump_ == v_.size()) [[unlikely]] out_of_capacity(what);
       bump_ += used;
@@ -133,17 +142,19 @@ class StdRefIndex {
 // only on the live orders.
 class FlatRefIndex {
  public:
-  explicit FlatRefIndex(u32 max_live)
-      : t_(std::bit_ceil(std::max<std::size_t>(2 * std::size_t(max_live), 2))),
+  explicit FlatRefIndex(u32 max_live, bool compact = false)
+      : t_(std::bit_ceil(std::max<std::size_t>(
+            compact ? std::size_t(max_live) + max_live / 4 + 1 : 2 * std::size_t(max_live), 2))),
         mask_(t_.size() - 1),
-        shift_(64 - std::countr_zero(t_.size())) {}
+        shift_(64 - std::countr_zero(t_.size())),
+        cap_(compact ? max_live : (mask_ >> 1) + 1) {}
 
   u32 find(u64 ref, const Order* pool) const noexcept { return t_[probe(ref, pool)].idx; }
 
   bool insert(u64 ref, u32 idx, const Order* pool) noexcept {
     const std::size_t i = probe(ref, pool);
     if (t_[i].idx) [[unlikely]] return false;
-    if (++live_ > (mask_ >> 1) + 1) [[unlikely]] out_of_capacity("ref index");
+    if (++live_ > cap_) [[unlikely]] out_of_capacity("ref index");
     t_[i] = {u32(ref), idx};
     return true;
   }
@@ -186,11 +197,13 @@ class FlatRefIndex {
   std::vector<Slot> t_;
   std::size_t mask_;
   int shift_;
+  std::size_t cap_;
   std::size_t live_ = 0;
 };
 
-// v2b. Direct-mapped by the low bits of the reference. An insert into an
-// occupied slot moves the older live order to the spill table.
+// v2b. Direct-mapped by the low bits of the reference. An insert into an occupied slot moves
+// the older live order to an empty slot in the same 8-slot XOR group (one cache line), or to
+// the spill table if the group is full.
 // The day's references come from several streams that each count up by 4, so neighbours of
 // one symbol are at least 4 apart. kShift = 2 packs them into fewer cache lines, which pays
 // in a shard, where most slots stay empty.
@@ -198,22 +211,51 @@ template <int kShift, int kBits>
 class BasicRingRefIndex {
  public:
   explicit BasicRingRefIndex(u32 max_live, int bits = kBits)
-      : ring_(std::size_t(1) << bits), mask_(ring_.size() - 1), spill_(max_live) {}
+      : ring_(std::size_t(1) << bits), mask_(ring_.size() - 1), spill_(max_live, true) {}
 
-  u32 find(u64 ref, const Order* pool) const noexcept {
-    const u32 i = ring_[ref >> kShift & mask_];
-    return i && pool[i].ref == ref ? i : spill_.find(ref, pool);
+  // The _slow half of each operation is for an order that is not in its home slot.
+  [[gnu::always_inline]] u32 find(u64 ref, const Order* pool) const noexcept {
+    const u32 i = *ring_slot(ref);
+    return i && pool[i].ref == ref ? i : find_slow(ref, pool);
   }
-  // Misses a duplicate that sits in the spill; v0 catches it (SPEC §5.3).
-  bool insert(u64 ref, u32 idx, const Order* pool) noexcept {
-    u32& slot = ring_[ref >> kShift & mask_];
-    if (slot && (pool[slot].ref == ref || !spill_.insert(pool[slot].ref, slot, pool))) [[unlikely]] return false;
+  // Misses a duplicate that sits outside its home slot; v0 catches it (SPEC §5.3).
+  [[gnu::always_inline]] bool insert(u64 ref, u32 idx, const Order* pool) noexcept {
+    u32& slot = *ring_slot(ref);
+    if (slot) [[unlikely]] return insert_slow(ref, idx, pool);
     slot = idx;
     return true;
   }
-  u32 take(u64 ref, const Order* pool) noexcept {
-    u32& slot = ring_[ref >> kShift & mask_];
-    return slot && pool[slot].ref == ref ? std::exchange(slot, 0u) : spill_.take(ref, pool);
+  [[gnu::always_inline]] u32 take(u64 ref, const Order* pool) noexcept {
+    const u32 i = take_home(ref, pool);
+    return i ? i : take_slow(ref, pool);
+  }
+  // 0 if ref is not in its home slot.
+  [[gnu::always_inline]] u32 take_home(u64 ref, const Order* pool) noexcept {
+    u32& slot = *ring_slot(ref);
+    return slot && pool[slot].ref == ref ? std::exchange(slot, 0u) : 0;
+  }
+  [[gnu::noinline, gnu::cold]] u32 find_slow(u64 ref, const Order* pool) const noexcept {
+    const u64 h = home(ref);
+    for (u64 k = 1; k < group_; ++k)
+      if (const u32 i = ring_[h ^ k]; i && pool[i].ref == ref) return i;
+    return spill_.find(ref, pool);
+  }
+  [[gnu::noinline, gnu::cold]] bool insert_slow(u64 ref, u32 idx, const Order* pool) noexcept {
+    const u64 h = home(ref);
+    const u32 old = ring_[h];
+    if (pool[old].ref == ref) return false;
+    u64 k = 1;
+    while (k < group_ && ring_[h ^ k]) ++k;
+    if (k < group_) ring_[h ^ k] = old;
+    else if (!spill_.insert(pool[old].ref, old, pool)) return false;
+    ring_[h] = idx;
+    return true;
+  }
+  [[gnu::noinline, gnu::cold]] u32 take_slow(u64 ref, const Order* pool) noexcept {
+    const u64 h = home(ref);
+    for (u64 k = 1; k < group_; ++k)
+      if (u32& slot = ring_[h ^ k]; slot && pool[slot].ref == ref) return std::exchange(slot, 0u);
+    return spill_.take(ref, pool);
   }
   std::size_t count() const noexcept {
     return ring_.size() - std::size_t(std::ranges::count(ring_, 0u)) + spill_.count();
@@ -222,12 +264,16 @@ class BasicRingRefIndex {
     std::ranges::fill(ring_, 0u);
     spill_.clear();
   }
-  // The slot ref belongs in, which may hold another order.
-  const u32* ring_slot(u64 ref) const noexcept { return &ring_[ref >> kShift & mask_]; }
+  // The home slot of ref, which may hold another order.
+  const u32* ring_slot(u64 ref) const noexcept { return &ring_[home(ref)]; }
+  u32* ring_slot(u64 ref) noexcept { return &ring_[home(ref)]; }
 
  private:
+  u64 home(u64 ref) const noexcept { return ref >> kShift & mask_; }
+
   std::vector<u32> ring_;
   u64 mask_;
+  u64 group_ = std::min(u64{8}, u64(ring_.size()));  // slots of one 32-byte block
   FlatRefIndex spill_;
 };
 using RingRefIndex = BasicRingRefIndex<0, 24>;
@@ -356,6 +402,15 @@ class DenseLadder {
       h.slot = {};
     }
   }
+  // Does not branch on whether the level exists. Returns 0 if px is outside the window.
+  [[gnu::always_inline]] u32 find_or_insert_window(Side s, u32 px, u32 fresh) noexcept {
+    Half& h = halves_[u8(s)];
+    const u32 r = h.slot_of(s, px);
+    if (r >= W) [[unlikely]] return 0;
+    const u32 old = h.slot[r], lvl = old ? old : fresh;
+    h.set(r, lvl);
+    return lvl;
+  }
   // Does not branch on whether the level exists.
   [[gnu::always_inline]] u32 find_or_insert(Side s, u32 px, u32 fresh) noexcept {
     Half& h = halves_[u8(s)];
@@ -365,11 +420,21 @@ class DenseLadder {
     h.set(r, lvl);
     return lvl;
   }
-  void erase(Side s, u32 px) noexcept {
+  [[gnu::always_inline]] bool erase_window(Side s, u32 px) noexcept {
     Half& h = halves_[u8(s)];
     const u32 r = h.slot_of(s, px);
-    if (r < W) [[likely]] h.clear(r);
-    else overflow_erase(h, s, px);
+    if (r >= W) [[unlikely]] return false;
+    h.clear(r);
+    return true;
+  }
+  [[gnu::always_inline]] bool erase(Side s, u32 px) noexcept {
+    Half& h = halves_[u8(s)];
+    const u32 r = h.slot_of(s, px);
+    if (r < W) [[likely]] {
+      h.clear(r);
+      return true;
+    }
+    return overflow_erase(h, s, px);
   }
   u32 find(Side s, u32 px) const noexcept {
     const Half& h = halves_[u8(s)];
@@ -478,11 +543,21 @@ class DenseLadder {
     }
   };
 
-  [[gnu::noinline, gnu::cold]] static void overflow_erase(Half& h, Side s, u32 px) noexcept {
+  [[gnu::noinline, gnu::cold]] static bool overflow_erase(Half& h, Side s, u32 px) noexcept {
     h.overflow.erase(key_of(s, px));
+    return true;
   }
 
   [[gnu::noinline]] static u32 overflow_find_or_insert(Half& h, Side s, u32 px, u32 fresh) noexcept {
+    if (h.summary == 0 && h.overflow.entries().empty()) {
+      const u32 tick = std::rotr(px, 2) * kInv25;
+      if (tick <= kMaxTick) {
+        ++h.recenters;
+        h.anchor = key_of(s, tick) - W / 8;
+        h.set(W / 8, fresh);
+        return fresh;
+      }
+    }
     const u32 lvl = h.overflow.find_or_insert(key_of(s, px), fresh);
     // The side's best left the window. A sub-penny best cannot be a slot, so it stays.
     if (h.overflow_leads(s, h.next(0)) && key_of(s, h.overflow.entries().back().key) % kTick == 0) h.recenter(s);
@@ -514,7 +589,13 @@ template <RefIndex Refs, PriceLadder Ladder, Sink S = NullSink, class Locates = 
 class FastBook {
  public:
   FastBook(const Caps& c, Refs refs, S sink = {}, Locates mine = {})
-      : orders_(c.orders), levels_(c.levels), refs_(std::move(refs)), mine_(mine), ladders_(mine.count(c.locates)), sink_(std::move(sink)) {
+      : orders_(c.orders),
+        levels_(c.levels),
+        refs_(std::move(refs)),
+        mine_(mine),
+        ladders_(mine.count(c.locates)),
+        ladders_size_(u32(ladders_.size())),
+        sink_(std::move(sink)) {
     for (Ladder& l : ladders_) l.reserve(c.levels_per_side);
   }
   explicit FastBook(const Caps& c, S sink = {}) requires std::constructible_from<Refs, u32>
@@ -523,45 +604,76 @@ class FastBook {
   FastBook(FastBook&&) = default;
 
   [[nodiscard]] bool add(u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
-    if ((mine_.index(loc) >= ladders_.size()) | (qty == 0)) [[unlikely]] return false;
-    return place(orders_.alloc("order"), loc, ref, s, qty, px);
+    const u32 at = mine_.index(loc);
+    if ((at >= ladders_size_) | (qty == 0)) [[unlikely]] return false;
+    if constexpr (kFastRing && kFastLadder) {
+      if (!orders_.free_head()) [[unlikely]] return add_slow(loc, ref, s, qty, px);
+      const u32 i = orders_.pop_free();
+      return place_fast(i, loc, ref, s, qty, px, ladders_[at]);
+    } else {
+      return place(orders_.alloc("order"), loc, ref, s, qty, px);
+    }
   }
 
-  [[nodiscard]] bool exec(u16 loc, u64 ref, u32 n, u64 match) noexcept {
+  [[nodiscard, gnu::always_inline]] bool exec(u16 loc, u64 ref, u32 n, u64 match) noexcept {
     return reduce(loc, ref, n, [&](const Order& o) { sink_.on_fill({ref, match, n, o.price, loc, o.side, true}); });
   }
-  [[nodiscard]] bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) noexcept {
+  [[nodiscard, gnu::always_inline]] bool exec_px(u16 loc, u64 ref, u32 n, u64 match, u32 px, bool printable) noexcept {
     return reduce(loc, ref, n, [&](const Order& o) { sink_.on_fill({ref, match, n, px, loc, o.side, printable}); });
   }
-  [[nodiscard]] bool cancel(u16 loc, u64 ref, u32 n) noexcept {
+  [[nodiscard, gnu::always_inline]] bool cancel(u16 loc, u64 ref, u32 n) noexcept {
     return reduce(loc, ref, n, [](const Order&) {});
   }
 
   [[nodiscard]] bool del(u16 loc, u64 ref) noexcept {
-    const u32 i = refs_.take(ref, orders_.data());
-    if (!owns(i, loc, 1)) [[unlikely]] return false;
-    const Order o = orders_[i];
-    orders_.free(i);
-    remove_order(o);
-    return true;
+    if constexpr (kFastRing && kFastLadder) {
+      const u32 i = refs_.take_home(ref, orders_.data());
+      if (!i) [[unlikely]] return del_slow(loc, ref);
+      if (!owns(i, loc, 1)) [[unlikely]] return false;
+      const Order o = orders_[i];
+      orders_.free(i);
+      return remove_order(o, loc);
+    } else {
+      const u32 i = refs_.take(ref, orders_.data());
+      if (!owns(i, loc, 1)) [[unlikely]] return false;
+      const Order o = orders_[i];
+      orders_.free(i);
+      return remove_order(o, loc);
+    }
   }
 
   // Keeps the pool slot.
   [[nodiscard]] bool replace(u16 loc, u64 old_ref, u64 new_ref, u32 qty, u32 px) noexcept {
-    const u32 i = refs_.take(old_ref, orders_.data());
-    if (!owns(i, loc, 1) | (qty == 0) | (new_ref == old_ref)) [[unlikely]] return false;
-    const Order o = orders_[i];
-    remove_order(o);
-    return place(i, loc, new_ref, o.side, qty, px);
+    if constexpr (kFastRing && kFastLadder) {
+      const u32 i = refs_.take_home(old_ref, orders_.data());
+      if (!i) [[unlikely]] return replace_slow(loc, old_ref, new_ref, qty, px);
+      if (!owns(i, loc, 1) | (qty == 0) | (new_ref == old_ref)) [[unlikely]] return false;
+      const Order o = orders_[i];
+      Ladder& lad = ladder(loc);
+      sink_.on_delta({o.ref, o.price, o.qty, 0, o.loc, o.side});
+      unlink_order(o);
+      if ((o.prev | o.next) == 0) {
+        levels_.free(o.lvl);
+        if (!lad.erase_window(o.side, o.price)) [[unlikely]]
+          return replace_after_ov_erase(i, loc, new_ref, o.side, qty, px, o.price);
+      }
+      return place_fast(i, loc, new_ref, o.side, qty, px, lad);
+    } else {
+      const u32 i = refs_.take(old_ref, orders_.data());
+      if (!owns(i, loc, 1) | (qty == 0) | (new_ref == old_ref)) [[unlikely]] return false;
+      const Order o = orders_[i];
+      remove_order(o);
+      return place(i, loc, new_ref, o.side, qty, px);
+    }
   }
 
   Top top(u16 loc, Side s) const noexcept {
-    if (mine_.index(loc) >= ladders_.size()) return {};
+    if (mine_.index(loc) >= ladders_size_) return {};
     const Level& L = levels_[ladder(loc).best(s)];
     return {L.price, L.qty};
   }
   LevelView level(u16 loc, Side s, u32 px) const noexcept {
-    if (mine_.index(loc) >= ladders_.size()) return {};
+    if (mine_.index(loc) >= ladders_size_) return {};
     const Level& L = levels_[ladder(loc).find(s, px)];
     return {L.qty, orders_[L.head].ref, orders_[L.tail].ref};
   }
@@ -639,7 +751,7 @@ class FastBook {
   void prefetch_ladder(u16 loc) const noexcept {
     if constexpr (requires(const Ladder& l) { l.prefetch(); }) {
       const u32 at = mine_.index(loc);
-      if (at < ladders_.size()) [[likely]] ladders_[at].prefetch();
+      if (at < ladders_size_) [[likely]] ladders_[at].prefetch();
     }
   }
 
@@ -653,6 +765,11 @@ class FastBook {
   const S& sink() const noexcept { return sink_; }
 
  private:
+  static constexpr bool kFastRing =
+      requires(Refs& r, u64 ref, const Order* pool) { r.take_home(ref, pool); };
+  static constexpr bool kFastLadder =
+      requires(Ladder& l, Side s, u32 px, u32 fresh) { l.find_or_insert_window(s, px, fresh); l.erase_window(s, px); };
+
   Ladder& ladder(u16 loc) noexcept { return ladders_[mine_.index(loc)]; }
   const Ladder& ladder(u16 loc) const noexcept { return ladders_[mine_.index(loc)]; }
 
@@ -662,9 +779,80 @@ class FastBook {
     return (o.loc == loc) & (n - 1u < o.qty);
   }
 
+  // Leaf fast path for add and replace: every cold path is a tail call, so the hot path spills no
+  // callee-saved registers.
+  [[gnu::always_inline]] bool place_fast(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px, Ladder& lad) noexcept
+      requires(kFastRing && kFastLadder) {
+    const u32 fresh = levels_.free_head();
+    if (!fresh) [[unlikely]] return place_slow(i, loc, ref, s, qty, px);
+    const u32 lvl = lad.find_or_insert_window(s, px, fresh);
+    if (!lvl) [[unlikely]] return place_slow(i, loc, ref, s, qty, px);
+    levels_.pop_free_if(fresh, lvl == fresh);
+    Level& L = levels_[lvl];
+    if (L.qty + qty < qty) [[unlikely]] return false;
+    L.price = px;
+    L.qty += qty;
+    const u32 prev = L.tail;
+    if (orders_[prev].ref > ref) [[unlikely]] return place_non_tail(i, loc, ref, s, qty, px, lvl);
+    orders_[i] = {ref, qty, lvl, prev, 0, px, loc, s};
+    u32* const before[]{&L.head, &orders_[prev].next};
+    *before[prev != 0] = i;
+    L.tail = i;
+    u32* const slot = refs_.ring_slot(ref);
+    if (*slot) [[unlikely]] return finish_insert_slow(i, loc, ref, s, qty, px);
+    *slot = i;
+    sink_.on_delta({ref, px, 0, qty, loc, s});
+    return true;
+  }
+
+  [[gnu::noinline, gnu::cold]] bool add_slow(u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
+    return place(orders_.alloc("order"), loc, ref, s, qty, px);
+  }
+  [[gnu::noinline, gnu::cold]] bool place_slow(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
+    return place(i, loc, ref, s, qty, px);
+  }
+  [[gnu::noinline, gnu::cold]] bool place_non_tail(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px, u32 lvl) noexcept {
+    Level& L = levels_[lvl];
+    u32 prev = L.tail;
+    while (prev && orders_[prev].ref > ref) prev = orders_[prev].prev;
+    const u32 next = prev ? orders_[prev].next : L.head;
+    orders_[i] = {ref, qty, lvl, prev, next, px, loc, s};
+    (prev ? orders_[prev].next : L.head) = i;
+    (next ? orders_[next].prev : L.tail) = i;
+    if (!refs_.insert(ref, i, orders_.data())) return false;
+    sink_.on_delta({ref, px, 0, qty, loc, s});
+    return true;
+  }
+  [[gnu::noinline, gnu::cold]] bool finish_insert_slow(u32 i, u16 loc, u64 ref, Side s, u32 qty,
+                                                        u32 px) noexcept requires(kFastRing) {
+    if (!refs_.insert_slow(ref, i, orders_.data())) return false;
+    sink_.on_delta({ref, px, 0, qty, loc, s});
+    return true;
+  }
+  [[gnu::noinline, gnu::cold]] bool del_slow(u16 loc, u64 ref) noexcept requires(kFastRing) {
+    const u32 i = refs_.take_slow(ref, orders_.data());
+    if (!owns(i, loc, 1)) return false;
+    const Order o = orders_[i];
+    orders_.free(i);
+    remove_order(o);
+    return true;
+  }
+  [[gnu::noinline, gnu::cold]] bool replace_slow(u16 loc, u64 old_ref, u64 new_ref, u32 qty, u32 px) noexcept
+      requires(kFastRing) {
+    const u32 i = refs_.take_slow(old_ref, orders_.data());
+    if (!owns(i, loc, 1) | (qty == 0) | (new_ref == old_ref)) return false;
+    const Order o = orders_[i];
+    remove_order(o);
+    return place(i, loc, new_ref, o.side, qty, px);
+  }
+  [[gnu::noinline, gnu::cold]] bool replace_after_ov_erase(u32 i, u16 loc, u64 new_ref, Side s, u32 qty, u32 px,
+                                                           u32 old_px) noexcept {
+    ladder(loc).erase(s, old_px);
+    return place(i, loc, new_ref, s, qty, px);
+  }
+
   // Inserts slot i at its ascending-ref position (SPEC §5.2), usually the tail. A free level has no
   // tail and no quantity, so a new level takes the same path as an old one, without a branch.
-  // Inlined, because add runs it on 44% of all frames.
   [[gnu::always_inline]] bool place(u32 i, u16 loc, u64 ref, Side s, u32 qty, u32 px) noexcept {
     const u32 fresh = levels_.peek();
     const u32 lvl = ladder(loc).find_or_insert(s, px, fresh);
@@ -691,9 +879,7 @@ class FastBook {
     return true;
   }
 
-  // o is a copy, because its slot may already be free.
-  [[gnu::always_inline]] void remove_order(const Order& o) noexcept {
-    sink_.on_delta({o.ref, o.price, o.qty, 0, o.loc, o.side});
+  [[gnu::always_inline]] void unlink_order(const Order& o) noexcept {
     // Picks an address instead of branching, which is 4% faster in v4 (SPEC §7).
     Level& L = levels_[o.lvl];
     u32* const before[]{&L.head, &orders_[o.prev].next};
@@ -701,20 +887,46 @@ class FastBook {
     *before[o.prev != 0] = o.next;
     *after[o.next != 0] = o.prev;
     L.qty -= o.qty;
-    if ((o.prev | o.next) == 0) {
-      ladder(o.loc).erase(o.side, o.price);
-      levels_.free(o.lvl);
-    }
   }
 
-  bool reduce(u16 loc, u64 ref, u32 n, auto&& before) noexcept {
-    const u32 i = refs_.find(ref, orders_.data());
+  // o is a copy, because its slot may already be free.
+  [[gnu::always_inline]] bool remove_order(const Order& o, u16 loc) noexcept {
+    sink_.on_delta({o.ref, o.price, o.qty, 0, o.loc, o.side});
+    unlink_order(o);
+    if ((o.prev | o.next) == 0) {
+      levels_.free(o.lvl);
+      if constexpr (kFastLadder) return ladder(loc).erase(o.side, o.price);
+      else ladder(loc).erase(o.side, o.price);
+    }
+    return true;
+  }
+  [[gnu::always_inline]] void remove_order(const Order& o) noexcept { (void)remove_order(o, o.loc); }
+
+  [[gnu::always_inline]] bool reduce(u16 loc, u64 ref, u32 n, auto&& before) noexcept {
+    u32* slot = nullptr;
+    u32 i = 0;
+    if constexpr (kFastRing) {
+      slot = refs_.ring_slot(ref);
+      const u32 cand = *slot;
+      if (cand && orders_[cand].ref == ref) [[likely]] i = cand;
+      else {
+        slot = nullptr;
+        i = refs_.find_slow(ref, orders_.data());
+      }
+    } else {
+      i = refs_.find(ref, orders_.data());
+    }
     if (!owns(i, loc, n)) [[unlikely]] return false;
     Order& o = orders_[i];
     before(o);
     if (n == o.qty) {
       const Order copy = o;
-      (void)refs_.take(ref, orders_.data());
+      if constexpr (kFastRing) {
+        if (slot) [[likely]] *slot = 0;
+        else (void)refs_.take_slow(ref, orders_.data());
+      } else {
+        (void)refs_.take(ref, orders_.data());
+      }
       orders_.free(i);
       remove_order(copy);
       return true;
@@ -731,6 +943,7 @@ class FastBook {
   Refs refs_;
   [[no_unique_address]] Locates mine_;
   std::vector<Ladder> ladders_;
+  u32 ladders_size_;
   [[no_unique_address]] S sink_;
 };
 

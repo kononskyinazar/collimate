@@ -130,7 +130,8 @@ void damage_everywhere() {
 int main() {
   every_type_in_order();
   damage_everywhere();
-  for (const std::size_t distance : {0u, 1u, 8u, 31u}) hints_lead_by(distance);
+  for (const std::size_t distance : {std::size_t{0}, std::size_t{1}, std::size_t{8}, kDistance, kMaxDistance})
+    hints_lead_by(distance);
   for (u64 seed = 1; seed <= 3; ++seed) CHECK(every_distance(encode(make_trace(seed, 20'000))));
 
   // Every cut, so the input ends between frames and at every byte of one.

@@ -359,26 +359,32 @@ Result scan(Bytes bytes, C&& consume) {
 }
 
 // For a caller that has found where a frame starts (at f, with all of it readable) and dispatches
-// on the tag itself. After bad_frame, scan_from the same frame says what is wrong with it.
-enum class Step : u8 { rejected, ok, bad_frame };
-
+// on the tag itself. Returns false on a framing error or consumer rejection; scan_from on the same
+// frame with a rejecting consumer names the fault without calling consume again.
 template <class M, class C>
-[[gnu::noinline]] Step step_as(const std::byte* f, C& consume) {
+[[gnu::noinline]] bool step_as(const std::byte* f, C& consume) {
   const std::byte* const p = f + 2;
   if (detail::load_be<u16>(f) != M::length || !detail::side_ok<M>(p) || !detail::printable_ok<M>(p)) [[unlikely]]
-    return Step::bad_frame;
+    return false;
   const M view = detail::Access::make<M>(p);  // an lvalue, as in scan_from
-  return static_cast<Step>(consume(view));
+  return consume(view);
 }
 
 template <class C>
-[[gnu::noinline]] Step step(const std::byte* f, C& consume) {
-  switch (static_cast<char>(f[2])) {
-#define COLLIMATE_WIRE_CASE(M) \
-  case M::tag: return step_as<M>(f, consume);
+[[gnu::noinline]] bool step(const std::byte* f, C& consume) {
+  const std::byte* const p = f + 2;
+  switch (static_cast<char>(*p)) {
+#define COLLIMATE_WIRE_CASE(M)                                                             \
+  case M::tag: {                                                                           \
+    if (detail::load_be<u16>(f) != M::length || !detail::side_ok<M>(p) ||                  \
+        !detail::printable_ok<M>(p)) [[unlikely]]                                          \
+      return false;                                                                        \
+    const M view = detail::Access::make<M>(p);                                             \
+    return consume(view);                                                                  \
+  }
     COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CASE)
 #undef COLLIMATE_WIRE_CASE
-    default: return Step::bad_frame;
+    default: return false;
   }
 }
 
