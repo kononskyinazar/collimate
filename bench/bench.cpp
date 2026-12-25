@@ -1,5 +1,4 @@
 #if defined(__APPLE__)
-#include <pthread.h>
 #include <sys/sysctl.h>
 #endif
 
@@ -22,6 +21,7 @@
 #include "collimate/lookahead.hpp"
 #include "collimate/mapping.hpp"
 #include "collimate/measure.hpp"
+#include "collimate/sharded.hpp"
 #if defined(__APPLE__) && defined(__aarch64__)
 #include "collimate/pmu_mac.hpp"
 #endif
@@ -98,7 +98,7 @@ struct Options {
   std::string_view mode;
   const char* book = "v3";
   std::string reference = "bench/reference.tsv";
-  u64 bytes = 0, depth = kDistance, trials = 5;
+  u64 bytes = 0, depth = kDistance, trials = 5, shards = 3;
   bool digest = false, tails = false, counters = false;
 };
 
@@ -295,8 +295,34 @@ struct Bench {
     return rc;
   }
 
+  // B4: from the first frame routed until the last worker is done.
+  template <class S>
+  int time_shards() {
+    const u32 n = u32(opt.shards);
+    const Caps caps = shard_caps(kDayCaps, n);
+    Sharded<V3Book<S>> v5(n, [&] { return V3Book<S>(caps); });
+    auto reset = [&] {
+      v5.clear();
+      for (u32 s = 0; s < n; ++s) v5.book(s).sink() = {};
+    };
+    auto correct = [&] {
+      u64 live = 0, digest = 0;
+      for (u32 s = 0; s < n; ++s) {
+        v5.book(s).walk([&](const OrderRow&) { ++live; });
+        digest += walk_digest(v5.book(s));
+      }
+      return live == want.live_orders && digest == want.digest;
+    };
+    const int rc = run("frame", want.frames, false, reset, [&] { return v5.run(window).value_or(0); }, correct);
+    std::printf("threads\t%u\tframes_per_worker", n + 1);
+    for (u32 s = 0; s < n; ++s) std::printf("\t%llu", ull(v5.frames(s)));
+    std::printf("\n");
+    return rc;
+  }
+
   template <class S>
   int book_run() {
+    if (opt.mode == "b4") return time_shards<S>();
     const std::string_view b = opt.book;
     if (b == "v0") return time_book<V0Book<S>>(true);
     if (b == "v1") return time_book<V1Book<S>>(true);
@@ -323,17 +349,18 @@ int make_reference(wire::Bytes bytes, std::string_view file) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  constexpr const char* kUsage = "usage: bench reference BYTES FILE | bench b1|b2|b3 [options] FILE";
+  constexpr const char* kUsage = "usage: bench reference BYTES FILE | bench b1|b2|b3|b4 [options] FILE";
   if (argc < 3) die(kUsage);
   const std::string_view path = argv[argc - 1];
   const std::string_view file = path.substr(path.rfind('/') + 1);
   const Mapping map(argv[argc - 1]);
   Options o{.mode = argv[1]};
+  if (o.mode == "b4") o.book = "v5";
   if (o.mode == "reference") {
     if (argc != 4) die(kUsage);
     return make_reference(prefix(map.bytes(), parse_u64(argv[2])), file);
   }
-  if (o.mode != "b1" && o.mode != "b2" && o.mode != "b3") die("unknown mode");
+  if (o.mode != "b1" && o.mode != "b2" && o.mode != "b3" && o.mode != "b4") die("unknown mode");
   for (int i = 2; i < argc - 1; ++i) {
     const std::string_view a = argv[i];
     if (a == "--digest") o.digest = true;
@@ -342,6 +369,7 @@ int main(int argc, char** argv) try {
     else if (a.starts_with("--book=")) o.book = argv[i] + 7;
     else if (a.starts_with("--depth=")) o.depth = parse_u64(a.substr(8));
     else if (a.starts_with("--bytes=")) o.bytes = parse_u64(a.substr(8));
+    else if (a.starts_with("--shards=")) o.shards = parse_u64(a.substr(9));
     else if (a.starts_with("--trials=")) o.trials = parse_u64(a.substr(9));
     else if (a.starts_with("--reference=")) o.reference = a.substr(12);
     else die("unknown option " + std::string(a));
@@ -349,12 +377,16 @@ int main(int argc, char** argv) try {
   if (o.digest && o.mode == "b1") die("--digest needs b2 or b3");
   if (o.tails && o.mode != "b3") die("--tails needs b3");
   if (o.depth > 31) die("--depth must be at most 31");
+  if (o.mode == "b4") {
+    if (std::string_view(o.book) != "v5" || o.depth != kDistance) die("b4 takes no --book or --depth");
+    if (o.counters) die("--counters sees one thread, so it cannot measure b4");
+    if (o.shards == 0 || o.shards > 16) die("--shards must be 1 to 16");
+  }
   if (o.trials == 0) die("--trials must be at least 1");
   if (o.bytes > map.bytes().size()) die("--bytes exceeds file size");
   const Reference want = Reference::find(o.reference, file, o.bytes);
+  ask_for_fast_core();
 #if defined(__APPLE__)
-  // macOS has no pinning. This asks for the performance cores (SPEC §3).
-  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
   u64 memory = 0;
   std::size_t n = sizeof memory;
   ::sysctlbyname("hw.memsize", &memory, &n, nullptr, 0);
@@ -362,7 +394,7 @@ int main(int argc, char** argv) try {
   if (o.bytes + events + (u64{6} << 30) > memory) die("the window leaves less than 6 GiB for the books and the system");
 #endif
   Bench bench(o, map.bytes().first(o.bytes), want);
-  const std::string depth_str = std::string_view(o.book) == "v4" ? std::to_string(o.depth) : "-";
+  const std::string depth_str = std::string_view(o.book) == "v4" || o.mode == "b4" ? std::to_string(o.depth) : "-";
   std::printf("run\t%.*s\tbook\t%s\tdepth\t%s\tdigest\t%d\tframes\t%llu\tupdates\t%llu\tbytes\t%llu\thash\t%016llx\n", int(o.mode.size()),
               o.mode.data(), o.mode == "b1" ? "-" : o.book, depth_str.c_str(), o.digest, ull(want.frames),
               ull(want.fields.sum[0]), ull(want.bytes), ull(want.hash));

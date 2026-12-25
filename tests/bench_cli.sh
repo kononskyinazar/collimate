@@ -24,6 +24,11 @@ for args in --book=v0 --book=v1 --book=v2 --book=v2b --book=v3 --book=v4 '--book
   run b3 $args || fail "b3 $args: $(cat "$dir/out")"
   grep -q '^summary	median' "$dir/out" || fail "b3 $args printed no summary"
 done
+for args in --shards=1 --shards=3 '--shards=3 --digest'; do
+  run b4 $args || fail "b4 $args: $(cat "$dir/out")"
+  awk -F '\t' '$2 == "ok" { n++; if ($6 != 0) bad = 1 } END { exit bad || n != 3 }' "$dir/out" ||
+    fail "b4 $args allocated: $(cat "$dir/out")"
+done
 run b3 --book=v1
 awk -F '\t' '$2 == "ok" { n++; if ($6 == 0) bad = 1 } END { exit bad || n != 3 }' "$dir/out" ||
   fail "v1's allocations were not counted: $(cat "$dir/out")"
@@ -33,6 +38,7 @@ grep -q 'batches	12$' "$dir/out" || fail "tails: $(cat "$dir/out")"  # 3 trials 
 cp "$dir/ref" "$dir/good"
 for column in 4 5 6; do  # frames, digest, live orders
   awk -F '\t' -v OFS='\t' -v c=$column '{ $c = 7; print }' "$dir/good" >"$dir/ref"
+  run b4 && fail "b4 accepted a wrong column $column"
   run b3 --book=v3 && fail "accepted a wrong column $column"
   grep -q 'warm-up gave a wrong result' "$dir/out" || fail "column $column: $(cat "$dir/out")"
 done

@@ -19,6 +19,12 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "tsan",
+      "inherits": "base",
+      "displayName": "Debug + TSan",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "COLLIMATE_TSAN": "ON" }
+    },
+    {
       "name": "fuzz",
       "inherits": "base",
       "displayName": "libFuzzer (Homebrew LLVM on macOS; CI overrides CMAKE_CXX_COMPILER)",
@@ -32,10 +38,12 @@
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
     { "name": "release", "configurePreset": "release" },
+    { "name": "tsan", "configurePreset": "tsan" },
     { "name": "fuzz", "configurePreset": "fuzz" }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
-    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } }
+    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    { "name": "tsan", "configurePreset": "tsan", "filter": { "include": { "name": "^(sharded_test|replay_cli)$" } }, "output": { "outputOnFailure": true } }
   ]
 }

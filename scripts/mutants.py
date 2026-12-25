@@ -19,7 +19,8 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BOOK, VERIFY, AHEAD, MEASURE = "fast_book.hpp", "verify.hpp", "lookahead.hpp", "measure.hpp"
-DIFF, LADDER, INDEX, FAST, ALLOC, LOOK, TRIAL = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test", "lookahead_test", "measure_test"
+SHARDED = "sharded.hpp"
+DIFF, LADDER, INDEX, FAST, ALLOC, LOOK, TRIAL, SHARDS = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test", "lookahead_test", "measure_test", "sharded_test"
 
 PLACE_PREV = "while (prev && orders_[prev].ref > ref) [[unlikely]] prev = orders_[prev].prev;"
 REPLACED = "if (!place(i, loc, new_ref, s, qty, px)) [[unlikely]] return false;"
@@ -39,9 +40,9 @@ MUTANTS = [
     # queue
     ("replace keeps the queue head", BOOK, REPLACED, REPLACED + MOVE_TO_HEAD, DIFF, "level"),
     ("insert in arrival order", BOOK, PLACE_PREV, "", DIFF, "level"),
-    ("unlink skips prev.next", BOOK, "(o.prev ? orders_[o.prev].next : L.head) = o.next;", "if (!o.prev) L.head = o.next;", DIFF, "queue links"),
-    ("unlink skips next.prev", BOOK, "(o.next ? orders_[o.next].prev : L.tail) = o.prev;", "if (!o.next) L.tail = o.prev;", DIFF, "level"),
-    ("unlink writes prev.prev", BOOK, "(o.prev ? orders_[o.prev].next : L.head) = o.next;", "(o.prev ? orders_[o.prev].prev : L.head) = o.next;", DIFF, "queue links"),
+    ("unlink skips prev.next", BOOK, "*before[o.prev != 0] = o.next;", "if (!o.prev) L.head = o.next;", DIFF, "queue links"),
+    ("unlink skips next.prev", BOOK, "*after[o.next != 0] = o.prev;", "if (!o.next) L.tail = o.prev;", DIFF, "level"),
+    ("unlink writes prev.prev", BOOK, "*before[o.prev != 0] = o.next;", "(o.prev ? orders_[o.prev].prev : L.head) = o.next;", DIFF, "queue links"),
     ("insert skips next.prev", BOOK, "(next ? orders_[next].prev : L.tail) = i;", "if (!next) L.tail = i;", DIFF, "queue links"),
     # quantities, prices, fills
     ("unlink keeps the level quantity", BOOK, "    L.qty -= o.qty;\n", "", DIFF, "top of book"),
@@ -93,6 +94,11 @@ MUTANTS = [
     ("trial may read from disk", MEASURE, ': used.read_from_disk() ? "read from disk"', "", TRIAL, "read from disk"),
     ("trial may allocate", MEASURE, ': forbidden_allocations ? "allocated"', "", TRIAL, "allocated"),
     ("trial may be wrong", MEASURE, ': !correct              ? "wrong result"', "", TRIAL, "wrong result"),
+    # v5
+    ("router drops the last chunk", SHARDED, "if (open[s]->size != 0 && !next_chunk(s)) return false;", "open[s]->size = 0;", SHARDS, "!r.mismatch"),
+    ("router reads the wrong field", SHARDED, "shard_of(wire::detail::load_be<u16>(at + 3), shards)", "shard_of(wire::detail::load_be<u16>(at + 5), shards)", SHARDS, "!r.mismatch"),
+    ("router copies stale bytes", SHARDED, "else std::memcpy(to, at, size);", "", SHARDS, "CHECK"),
+    ("worker keeps the last run's count", SHARDED, "      s->frames = 0;\n", "", SHARDS, "!r.mismatch"),
     # the checker
     ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "probe: fill"),
     ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "probe: delta"),

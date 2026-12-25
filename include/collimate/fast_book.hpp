@@ -634,8 +634,11 @@ class FastBook {
   void unlink(u32 i) noexcept {
     const Order o = orders_[i];  // a copy, so the writes below force no reloads
     Level& L = levels_[o.lvl];
-    (o.prev ? orders_[o.prev].next : L.head) = o.next;
-    (o.next ? orders_[o.next].prev : L.tail) = o.prev;
+    // Picks an address instead of branching, which is 3% faster in v4 (SPEC §7).
+    u32* const before[]{&L.head, &orders_[o.prev].next};
+    u32* const after[]{&L.tail, &orders_[o.next].prev};
+    *before[o.prev != 0] = o.next;
+    *after[o.next != 0] = o.prev;
     L.qty -= o.qty;
     sink_.on_delta({o.ref, L.price, o.qty, 0, o.loc, o.side});
   }

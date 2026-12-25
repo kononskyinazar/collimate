@@ -1,6 +1,7 @@
 // replay: run one ITCH day through a book.
 //   replay --book=v0|v1|v2|v2b|v3|v4 FILE  prints frames, live orders and the digest
 //   replay --book=diff FILE            every other book against v0 after every update
+//   replay --book=v5 FILE              v5 against v0: the frames of each worker, and all books at cuts
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include "collimate/lookahead.hpp"
 #include "collimate/mapping.hpp"
 #include "collimate/verify.hpp"
+#include "collimate/verify_sharded.hpp"
 #include "collimate/wire.hpp"
 
 using namespace collimate;
@@ -110,12 +112,26 @@ int diff(wire::Bytes bytes) {
   return ok && v0.violations().total() == 0 && rec ? 0 : 1;
 }
 
+int sharded(wire::Bytes bytes) {
+  constexpr u32 kShards = 3;
+  const Caps caps = shard_caps(kDayCaps, kShards);
+  Sharded<V3Book<DigestSink>, FrameCheck> v5(kShards, [&] { return V3Book<DigestSink>(caps); });
+  const ShardedReport r = verify_sharded(bytes, kDayCaps.locates, v5, kWalkEvery);
+  if (!r.frames) return failed(r.frames.error());
+  if (r.mismatch) std::printf("MISMATCH v5: %s\n", r.mismatch);
+  std::printf("frames\t%llu\ncuts\t%llu\nmismatches\t%d\nlive_orders\t%llu\ndigest\t%016llx\nframes_per_worker", ull(*r.frames),
+              ull(r.cuts), r.mismatch != nullptr, ull(r.live_orders), ull(r.digest));
+  for (const u64 n : r.shard_frames) std::printf("\t%llu", ull(n));
+  std::printf("\n");
+  return r.mismatch ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const std::string_view book = argc == 3 ? argv[1] : "";
   if (!book.starts_with("--book=")) {
-    std::fputs("usage: replay --book=v0|v1|v2|v2b|v3|v4|diff FILE\n", stderr);
+    std::fputs("usage: replay --book=v0|v1|v2|v2b|v3|v4|v5|diff FILE\n", stderr);
     return 2;
   }
   const Mapping map(argv[2]);
@@ -123,6 +139,7 @@ int main(int argc, char** argv) {
   const std::string_view name = book.substr(7);
   const Caps& c = kDayCaps;
   if (name == "diff") return diff(bytes);
+  if (name == "v5") return sharded(bytes);
   if (name == "v0") return run(bytes, V0Book<DigestSink>(c.locates));
   if (name == "v1") return run(bytes, V1Book<DigestSink>(c));
   if (name == "v2") return run(bytes, V2Book<DigestSink>(c));

@@ -1,16 +1,17 @@
 #pragma once
 // Replaces operator new and delete to count allocations. Include it in exactly one
 // source file of an unsanitized program. It does not see malloc or mmap calls.
+#include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <new>
 
 namespace collimate {
 
-inline std::size_t allocations = 0;
+inline std::atomic<std::size_t> allocations = 0;  // of every thread
 
 inline void* counted(void* p) {
-  ++allocations;
+  allocations.fetch_add(1, std::memory_order_relaxed);
   if (!p) throw std::bad_alloc();
   return p;
 }

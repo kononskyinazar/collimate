@@ -31,6 +31,18 @@ jobs:
       - run: cmake --build --preset dev
       - run: ctest --preset dev
 
+  # Only v5 has threads.
+  clang-tsan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build clang-18 libc++-18-dev libc++abi-18-dev libclang-rt-18-dev
+      - run: >
+          cmake --preset tsan -DCMAKE_CXX_COMPILER=clang++-18
+          -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++
+      - run: cmake --build --preset tsan --target sharded_test replay
+      - run: ctest --preset tsan
+
   fuzz-smoke:
     runs-on: ubuntu-24.04
     steps:

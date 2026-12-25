@@ -9,6 +9,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(COLLIMATE_SANITIZE "Build with ASan + UBSan" OFF)
+option(COLLIMATE_TSAN "Build with ThreadSanitizer" OFF)
 option(COLLIMATE_FUZZ "Build libFuzzer targets (needs Clang with libFuzzer)" OFF)
 
 include(CheckCXXSourceCompiles)
@@ -22,18 +23,24 @@ foreach(feature IN ITEMS __cpp_lib_expected __cpp_lib_byteswap)
 endforeach()
 unset(CMAKE_REQUIRED_FLAGS)
 
+find_package(Threads REQUIRED)
 add_library(collimate INTERFACE)
+target_link_libraries(collimate INTERFACE Threads::Threads)
 target_include_directories(collimate INTERFACE ${PROJECT_SOURCE_DIR}/include)
 target_compile_options(collimate INTERFACE -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow)
 if(COLLIMATE_SANITIZE)
   target_compile_options(collimate INTERFACE -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
   target_link_options(collimate INTERFACE -fsanitize=address,undefined)
 endif()
+if(COLLIMATE_TSAN)
+  target_compile_options(collimate INTERFACE -O1 -fsanitize=thread -fno-omit-frame-pointer)
+  target_link_options(collimate INTERFACE -fsanitize=thread)
+endif()
 
 enable_testing()
 
 file(GLOB COLLIMATE_TESTS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/tests/*_test.cpp)
-if(COLLIMATE_SANITIZE)
+if(COLLIMATE_SANITIZE OR COLLIMATE_TSAN)
   # It replaces operator new, which the sanitizers intercept too.
   list(FILTER COLLIMATE_TESTS EXCLUDE REGEX alloc_test)
 endif()
@@ -53,7 +60,7 @@ foreach(src IN LISTS COLLIMATE_APPS)
   add_executable(${name} ${src})
   target_link_libraries(${name} PRIVATE collimate)
 endforeach()
-if(NOT COLLIMATE_SANITIZE)  # bench counts allocations, like alloc_test
+if(NOT COLLIMATE_SANITIZE AND NOT COLLIMATE_TSAN)  # bench counts allocations, like alloc_test
   add_executable(bench ${PROJECT_SOURCE_DIR}/bench/bench.cpp)
   target_link_libraries(bench PRIVATE collimate)
   add_test(NAME bench_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/bench_cli.sh $<TARGET_FILE:bench>)
