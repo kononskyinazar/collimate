@@ -116,7 +116,7 @@ MUTANTS = [
     ("router changes a control frame", SHARDED, "      open[p].to = to + size;", "      if (to[2] == std::byte{'S'}) to[6] ^= std::byte{1};\n      open[p].to = to + size;", SHARDS, "!r.mismatch"),
     ("worker decodes half of a chunk twice", SHARDED, "const wire::Result r = scan_ahead(wire::Bytes{c.data.data(), c.size}, s.book, step);", "const wire::Bytes all{c.data.data(), c.size}; wire::Result r = 0; for (int i = 0; i < 2 && r; ++i) if (const auto half = scan_ahead(all.first(all.size() / 2), s.book, step)) r = *r + *half; else r = half;", SHARDS, "!once.mismatch"),
     ("worker keeps the last run's count", SHARDED, "      s.frames = 0;\n", "", SHARDS, "!r.mismatch"),
-    ("worker gives up with a chunk left", SHARDED, "fetch_sub(1, std::memory_order_acq_rel) != 1)", "fetch_sub(1, std::memory_order_acq_rel) > 2)", SHARDS, "CHECK"),
+    ("worker gives up with a chunk left", SHARDED, "fetch_sub(1, std::memory_order_acq_rel) != 1 &&", "fetch_sub(1, std::memory_order_acq_rel) > 2 &&", SHARDS, "CHECK"),
     ("two workers own a partition", SHARDED, "if (shards_[p].queued.fetch_add(1, std::memory_order_acq_rel) == 0)", "if (shards_[p].queued.fetch_add(1, std::memory_order_acq_rel) < 2)", SHARDS, "CHECK"),
     ("chunk is free before it is read", SHARDED, "      const Chunk& c = chunks_[chunk];\n", "      const Chunk& c = chunks_[chunk];\n      free_[chunk / 64].fetch_or(u64{1} << (chunk % 64), std::memory_order_release);\n", SHARDS, "CHECK"),
     ("worker keeps the last run's queue", SHARDED, "      s.head = 0;\n", "", SHARDS, "CHECK"),
