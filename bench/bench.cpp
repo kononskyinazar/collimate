@@ -145,7 +145,7 @@ struct Bench {
     if (!opt.tails) return;
     std::size_t at = 0;
     for (u64 frame = 0; frame < want.frames; ++frame) {
-      at += 2 + wire::detail::load_be<u16>(window.data() + at);
+      at += 2u + wire::detail::load_be<u16>(window.data() + at);
       if ((frame + 1) % kBatch == 0) batch_ends.push_back(at);
     }
     stamps.resize(batch_ends.size() + 1);
