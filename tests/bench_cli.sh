@@ -36,6 +36,9 @@ for column in 4 5 6; do  # frames, digest, live orders
   run b3 --book=v3 && fail "accepted a wrong column $column"
   grep -q 'warm-up gave a wrong result' "$dir/out" || fail "column $column: $(cat "$dir/out")"
 done
+awk -F '\t' -v OFS='\t' '{ $4 = $4 + 100; print }' "$dir/good" >"$dir/ref"
+run b3 --book=v3 --tails && fail "--tails accepted a wrong frame count"
+grep -q 'wrong frame count' "$dir/out" || fail "tails: $(cat "$dir/out")"
 awk -F '\t' -v OFS='\t' '{ $7 = $7 + 1; print }' "$dir/good" >"$dir/ref"
 run b1 && fail "b1 accepted a wrong update count"
 run b2 --book=v3 && fail "b2 accepted a wrong update count"

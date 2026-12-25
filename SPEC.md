@@ -62,7 +62,7 @@ mmap (read-only) ─► scan(): one checked loop, one switch, one std::expected 
 
 Always-on checks that read only lines the handler already loads: side/printable already typed by the decoder (§5.1); locate in range; ref found and `o.loc == loc`; `n − 1u < o.qty`; qty > 0 on A/U; level total representable; duplicate ref (fully in Flat, ring-slot-only in Ring; v0 catches the rest). Failure returns `false`; the book is then **poisoned** (memory-safe, state unspecified) and the driver stops — stop-on-first-error in diff, bench, and replay. No pre-validation pass, no rollback, no `[[assume]]`. Capacity exhaustion is a separate always-on abort.
 
-### 5.4 The ladder (each row changes one component)
+### 5.4 The ladder
 
 | Rung | RefIndex | PriceLadder | Loop | Compares |
 |---|---|---|---|---|
@@ -79,7 +79,7 @@ Always-on checks that read only lines the handler already loads: side/printable 
 - **DenseLadder<W> (v3):** per side: anchor, `u64 sum` + `bits[W/64]`, `u32 slot[W]` (level indices), sorted overflow vector. Whole-cent ticks only (`px % 100 != 0` → overflow). `best() = min(window via ctz, overflow.back())`, so **correctness is independent of the anchor policy**. When an add goes to the overflow and the side's best is then a whole-cent overflow price, recenter; the new anchor puts that best at W/8. A recenter merges the window into the overflow in place and moves back what fits, so it moves (key, level index) pairs, needs no scratch memory and does not allocate. Count recenters and report them with tail figures. W is a power of two from 64 to 4096, stored inline. Neither day meets p99.9 at any supported W, so A8 falls back to 4096. **W = 1024 is the default.** It covers 99.50% (01302019) and 97.24% (12302019) of the A8 distances, which leave out sub-penny prices and empty sides, so this is not a window hit rate. Ladders for 10,000 locates take about 85 MB at 1024 and 339 MB at 4096, without the overflow, and both ran equally fast (below). W5 sweeps W properly.
 - **Recorded prediction:** v2b→v3 is small or negative (E/C/X/D already bypass the ladder). v3→v4 is the large step.
 - **First look (W3, not a benchmark): the v2b→v3 prediction looks wrong.** First 40,000,000 frames of 01302019, `replay` unwarmed, Low Power Mode on, 5 interleaved runs each, median (range) in ns/frame: v2b 81 (81–82), v3 W=256 65 (64–66), W=1024 61 (60–62), W=4096 60 (60–61). All 20 runs ended with the same digest.
-- **W4 result (§7):** v2b→v3 is 32.1 to 22.7 ns (−29%) and v3→v4 is 22.7 to 18.1 ns (−20%). The v3 prediction was wrong. v4 gains a lot, as predicted, but v3 gains more.
+- **W4 result (§7):** v2b→v3 is 32.1 to 22.7 ns (−29%) and v3→v4 is 22.7 to 18.1 ns (−20%). The v3 prediction was wrong. v3 cuts 9.4 ns and v4 4.6, so v3 is the larger step.
 
 ### 5.5 v4: a cursor that prefetches
 
@@ -101,7 +101,7 @@ v4 is v3's book and v3's loop, plus one cursor (`lookahead.hpp`) that reads the 
 | One cursor, plus ladder slot and level hints for A | 23.7 (d=8) | needs a branch on the type |
 | One cursor, order hint only | 20.5 (d=8) | |
 
-A possible cause is branch prediction: the ring decodes, then branches on the type again in every stage and once more to run the update. The A hints add one such branch and cost about 4 ns. This is not confirmed: the counter run (§7) covers only the shipped books, not these variants.
+Branch prediction is a possible cause. The ring decodes, then branches on the type in every stage and once more to run the update. The A hints add one such branch and cost about 4 ns. The counter run (§7) covers only the shipped books, so this is not confirmed.
 
 ### 5.6 v5: sharded (bounded, ~250 LOC, after v4 is verified)
 
@@ -182,13 +182,13 @@ A possible cause is branch prediction: the ring decodes, then branches on the ty
   | v4 | 18.1 | 78.4 | 185.7 | 2.37 | 2.12 | 1.71 | 1.29 |
 
   - **v2b→v3** comes with 29 fewer instructions, 0.8 fewer branch misses and 0.9 fewer load misses per frame. The first prediction in §5.4 assumed that the ladder hardly mattered.
-  - **v3→v4** adds 37 instructions and still takes 19 fewer cycles. 0.7 fewer loads miss L1D and 0.35 fewer branches are mispredicted. The counters do not say how much each saves.
+  - **v3→v4** adds 37 instructions and takes 19 fewer cycles, with 0.7 fewer L1D load misses and 0.35 fewer branch misses. The counters do not say how much each saves.
   - **Distance:** from d=1 to d=8 the miss count barely moves (1.12 to 1.11) but cycles fall from 100 to 85. That fits hints that start too late at d=1, but the counters do not show it directly.
   - **What is left in v4:** 2.1 branch misses and 1.3 load misses per frame. B1, which is a different loop, has 1.2 branch misses.
 
-  **After the runs.** Review made `bench` smaller and stricter: it now hashes the window, checks B2's update count and rejects empty work. The timed loops kept their speed (before and after, in ns: v4 18.1 to 18.2 and 18.1 on the headline window, 19.5 to 19.6 and 19.4 to 19.5 on the small one; v3 23.3 and 23.3, B1 4.5 and 4.4), so both logs were kept. One process of the new build read 19.4 on the headline window, and the next two read 18.1, so a whole process can be about 7% slow. They come from commit 55c76fd.
-  **Conventions.** B3 checks frames, the final digest and the live orders, not a separate update count. The median of an even number of trials is the upper middle one. Disk reads are checked through page-ins and bytes read on macOS, and through major faults everywhere.
-  **Gaps:** Bytes per live order and memory compression are not reported. The full day does not fit in 16 GB with the books (A9), so the headline is this window. Full-day speed is not claimed.
+  **After the runs.** Review made `bench` smaller and stricter. It now hashes the window, checks B2's update count and rejects empty work. Both logs come from commit 55c76fd and were kept, because the timed loops kept their speed. Medians before and after, in ns: v4 18.1 to 18.2 and 18.1 on the headline window, 19.5 to 19.6 and 19.4 to 19.5 on the small one, v3 23.3 and 23.3, B1 4.5 and 4.4. One process of the new build read 19.4 on the headline window and the next two read 18.1, so a whole process can be about 7% slow.
+  **Conventions.** B3 checks frames, the final digest and the live orders, not a separate update count. The median of an even number of trials is the upper middle one. `bench` checks disk reads with page-ins and bytes read on macOS, and with major faults everywhere.
+  **Gaps.** `bench` does not report bytes per live order or memory compression. The full day does not fit in 16 GB with the books (A9), so the headline is this window. Full-day speed is not claimed.
 - **Recorded hypotheses (Gemini r1, to be confirmed or refuted):** M5 B3 credible 6.5–8.5 ns/msg (stretch 4.8–6.0), **not reached: v4 takes 18.1**; M5 B4 (1 router + 3 workers) 2.4–3.2 ns/msg aggregate; router ceiling ~6 cycles/msg. These are predictions, not claims.
 - **Experiments for "What Didn't Work"** (each one row, kept or reverted on numbers): branchless sentinel DLL, no-links ablation (cost of L3 vs L2), dispatch variants (switch vs PGO-ordered ifs), prefetch distance sweep, DenseLadder vs SortedLadder, W sweep, SIMD in the book.
 - Build presets: `dev` (ASan+UBSan, checked), `release`, `release-pgo` (+ThinLTO, trained out-of-sample on 12302019; timed on 01302019).

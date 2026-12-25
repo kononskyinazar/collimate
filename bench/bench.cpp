@@ -143,6 +143,8 @@ struct Bench {
   Bench(const Options& o, wire::Bytes w, const Reference& r) : opt(o), window(w), want(r), counters(o.counters) {
     if (hash_of(window) != want.hash) die("the window does not match its reference row");
     if (!opt.tails) return;
+    // The loop below trusts the frame lengths and the count.
+    if (wire::scan(window, [](const auto&) { return true; }) != wire::Result(want.frames)) die("wrong frame count");
     std::size_t at = 0;
     for (u64 frame = 0; frame < want.frames; ++frame) {
       at += 2u + wire::detail::load_be<u16>(window.data() + at);
