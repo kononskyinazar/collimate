@@ -27,11 +27,6 @@ wire::Result scan_into(wire::Bytes bytes, Book& book, auto&& every_frame) {
   auto consume = wire::book_consumer(book, rest);
   return wire::scan(bytes, [&](const auto& m) { return consume(m) && every_frame(); });
 }
-template <class Book>
-wire::Result scan_ahead_into(wire::Bytes bytes, Book& book) {
-  auto rest = [](const auto&) { return true; };
-  return scan_ahead(bytes, book, wire::book_consumer(book, rest));
-}
 
 int failed(const wire::Error& e) {
   std::fprintf(stderr, "replay: stopped at frame %llu, offset %llu: %s\n", ull(e.frame), ull(e.offset),
@@ -42,11 +37,13 @@ int failed(const wire::Error& e) {
 template <class Book>
 int run(wire::Bytes bytes, Book book, bool ahead = false) {
   const auto start = std::chrono::steady_clock::now();
-  const wire::Result r = [&] {
-    if constexpr (requires { book.prefetch_order(u64{}); })
-      if (ahead) return scan_ahead_into(bytes, book);
-    return scan_into(bytes, book, [] { return true; });
-  }();
+  auto rest = [](const auto&) { return true; };
+  auto consume = wire::book_consumer(book, rest);
+  wire::Result r = 0;
+  if constexpr (requires { book.prefetch_order(u64{}); })
+    r = ahead ? scan_ahead(bytes, book, consume) : wire::scan(bytes, consume);
+  else
+    r = wire::scan(bytes, consume);
   const auto ns = u64(std::chrono::nanoseconds(std::chrono::steady_clock::now() - start).count());
   if (!r) return failed(r.error());
   const bool ok = book.consistent();

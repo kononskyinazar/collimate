@@ -18,8 +18,8 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BOOK, VERIFY, AHEAD = "fast_book.hpp", "verify.hpp", "lookahead.hpp"
-DIFF, LADDER, INDEX, FAST, ALLOC, LOOK = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test", "lookahead_test"
+BOOK, VERIFY, AHEAD, MEASURE = "fast_book.hpp", "verify.hpp", "lookahead.hpp", "measure.hpp"
+DIFF, LADDER, INDEX, FAST, ALLOC, LOOK, TRIAL = "diff_test", "ladder_test", "ref_index_test", "fast_book_test", "alloc_test", "lookahead_test", "measure_test"
 
 PLACE_PREV = "while (prev && orders_[prev].ref > ref) [[unlikely]] prev = orders_[prev].prev;"
 REPLACED = "if (!place(i, loc, new_ref, s, qty, px)) [[unlikely]] return false;"
@@ -88,6 +88,11 @@ MUTANTS = [
     ("cleared ring keeps its orders", BOOK, "    std::ranges::fill(ring_, 0u);\n", "", LOOK, "CHECK"),
     ("cleared spill keeps its orders", BOOK, "    spill_.clear();\n", "", LOOK, "CHECK"),
     ("cleared window keeps its place", BOOK, "      h.anchor = h.recenters = 0;", "      h.recenters = 0;", LOOK, "recenters"),
+    # benchmark trials
+    ("trial may be incomplete", MEASURE, ': !complete             ? "incomplete"', "", TRIAL, "incomplete"),
+    ("trial may read from disk", MEASURE, ': used.read_from_disk() ? "read from disk"', "", TRIAL, "read from disk"),
+    ("trial may allocate", MEASURE, ': forbidden_allocations ? "allocated"', "", TRIAL, "allocated"),
+    ("trial may be wrong", MEASURE, ': !correct              ? "wrong result"', "", TRIAL, "wrong result"),
     # the checker
     ("step ignores fills", VERIFY, 'if (b.sink().fills != v0_.sink().fills) return "fill";', "", DIFF, "probe: fill"),
     ("step ignores deltas", VERIFY, 'if (b.sink().deltas != v0_.sink().deltas) return "delta";', "", DIFF, "probe: delta"),

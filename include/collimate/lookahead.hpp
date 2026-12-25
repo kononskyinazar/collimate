@@ -13,11 +13,11 @@ namespace collimate {
 // frames ahead. Only hints come from here, so results are v3's by construction.
 template <class Book>
 class Lookahead {
-  static constexpr std::size_t kSlots = 64;
+  static constexpr std::size_t kSlots = 32;
   static constexpr std::size_t kRefAt = 2 + 11;  // in every update frame
 
  public:
-  static constexpr std::size_t kMaxDistance = (kSlots - 1) / 2;
+  static constexpr std::size_t kMaxDistance = kSlots - 1;
 
   Lookahead(wire::Bytes bytes, const Book& book, std::size_t distance) noexcept
       : bytes_(bytes), book_(book), distance_(distance) {

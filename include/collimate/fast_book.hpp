@@ -27,9 +27,6 @@ namespace collimate {
 // Smaller key = better price on both sides. Its own inverse.
 constexpr u32 key_of(Side s, u32 x) noexcept { return x ^ (u32(s) - 1u); }
 
-// Loads a line that the book will soon write.
-inline void prefetch(const void* p) noexcept { __builtin_prefetch(p, 1); }
-
 struct alignas(32) Order {
   u64 ref;
   u32 qty;
@@ -591,10 +588,10 @@ class FastBook {
 
   // Hints for v4, for any ref, live or not. The second reads what the first loaded.
   void prefetch_index(u64 ref) const noexcept requires requires(const Refs& r) { r.ring_slot(ref); } {
-    prefetch(refs_.ring_slot(ref));
+    __builtin_prefetch(refs_.ring_slot(ref), 1);
   }
   void prefetch_order(u64 ref) const noexcept requires requires(const Refs& r) { r.ring_slot(ref); } {
-    prefetch(&orders_[*refs_.ring_slot(ref)]);
+    __builtin_prefetch(&orders_[*refs_.ring_slot(ref)], 1);
   }
 
   u64 recenters() const noexcept requires requires(const Ladder& l) { l.recenters(); } {

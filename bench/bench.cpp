@@ -1,15 +1,3 @@
-// bench: times one book on one window of a trading day (SPEC §7). One variant per process.
-//   bench reference BYTES FILE        prints the window's row for bench/reference.tsv (runs v0)
-//   bench b1|b2|b3 [options] FILE     b1 decode only, b2 book only, b3 decode and book
-//     --book=v0|v1|v2|v2b|v3|v4       b2 and b3
-//     --depth=0..31                   v4 prefetch distance, default 8
-//     --bytes=N                       window size, which must have a row in the reference file
-//     --trials=N                      accepted repetitions, default 5
-//     --digest                        keep the state digest inside the timed loop
-//     --tails                         b3: also time every batch of 64 frames
-//     --counters                      CPU counters (macOS, root)
-//     --reference=PATH                default bench/reference.tsv
-// Exit: 0 = enough accepted trials, 1 = not, 2 = bad usage or window.
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <sys/sysctl.h>
@@ -17,11 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
-#include <numeric>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,9 +19,9 @@
 #include "collimate/alloc_count.hpp"
 #include "collimate/event.hpp"
 #include "collimate/fast_book.hpp"
+#include "collimate/lookahead.hpp"
 #include "collimate/mapping.hpp"
 #include "collimate/measure.hpp"
-#include "collimate/lookahead.hpp"
 #if defined(__APPLE__) && defined(__aarch64__)
 #include "collimate/pmu_mac.hpp"
 #endif
@@ -44,16 +34,22 @@ namespace {
 constexpr std::size_t kBatch = 64;
 
 [[noreturn]] void die(const std::string& why) {
-  std::fprintf(stderr, "bench: %s\n", why.c_str());
-  std::exit(2);
+  throw std::runtime_error(why);  // not exit, so that ~Session gives the CPU counters back
 }
 
-// B1's work: every field that reaches a book, one wrapping sum each.
+u64 parse_u64(std::string_view s) {
+  u64 x = 0;
+  const auto [end, err] = std::from_chars(s.data(), s.data() + s.size(), x);
+  if (err != std::errc{} || end != s.data() + s.size()) die("bad number: " + std::string(s));
+  return x;
+}
+
+// B1's work: one wrapping sum per field that reaches a book.
 struct FieldSums {
   std::array<u64, 7> sum{};  // updates, ref, aux, qty, px, loc, flag
   bool on(const Event& e) noexcept {
-    const std::array<u64, 7> x{1, e.ref, e.aux, e.qty, e.px, e.loc, e.flag};
-    for (std::size_t i = 0; i < sum.size(); ++i) sum[i] += x[i];
+    const std::array<u64, 7> v{1, e.ref, e.aux, e.qty, e.px, e.loc, e.flag};
+    for (std::size_t i = 0; i < v.size(); ++i) sum[i] += v[i];
     return true;
   }
   bool operator==(const FieldSums&) const = default;
@@ -66,17 +62,22 @@ wire::Result scan_events(wire::Bytes bytes, F&& f) {
   return wire::scan(bytes, wire::book_consumer(book, rest));
 }
 
+// Identifies a window. Reading every byte also pulls it into memory.
+u64 hash_of(wire::Bytes b) noexcept {
+  u64 h = b.size();
+  for (std::size_t i = 0; i < b.size(); i += 8) {
+    u64 word = 0;
+    std::memcpy(&word, &b[i], std::min<std::size_t>(8, b.size() - i));
+    h = (std::rotl(h, 23) ^ word) * 0x9E3779B97F4A7C15ull;
+  }
+  return h;
+}
+
 // What v0 says about a window. Every trial must reproduce it.
 struct Reference {
-  u64 bytes = 0, frames = 0, digest = 0, live_orders = 0;
+  u64 bytes = 0, hash = 0, frames = 0, digest = 0, live_orders = 0;
   FieldSums fields;
 
-  std::string row(std::string_view file) const {
-    std::ostringstream o;
-    o << file << '\t' << bytes << '\t' << frames << '\t' << digest << '\t' << live_orders;
-    for (const u64 s : fields.sum) o << '\t' << s;
-    return o.str();
-  }
   static Reference find(const std::string& path, std::string_view file, u64 bytes) {
     std::ifstream in(path);
     if (!in) die("cannot read " + path);
@@ -84,7 +85,7 @@ struct Reference {
       std::istringstream cells(line);
       std::string name;
       Reference r;
-      if (!(cells >> name >> r.bytes >> r.frames >> r.digest >> r.live_orders)) continue;  // the header
+      if (!(cells >> name >> r.bytes >> r.hash >> r.frames >> r.digest >> r.live_orders)) continue;  // the header
       for (u64& s : r.fields.sum) cells >> s;
       if (!cells) die("bad row in " + path);
       if (name == file && r.bytes == bytes) return r;
@@ -94,15 +95,19 @@ struct Reference {
 };
 
 struct Options {
-  std::string_view mode, book = "v3";
+  std::string_view mode;
+  const char* book = "v3";
   std::string reference = "bench/reference.tsv";
   u64 bytes = 0, depth = kDistance, trials = 5;
   bool digest = false, tails = false, counters = false;
 };
 
+struct Counters {
 #if defined(__APPLE__) && defined(__aarch64__)
-class Counters {
- public:
+  static constexpr const auto& names = pmu::event_names;
+  bool on_;
+  pmu::Session session_;
+
   explicit Counters(bool on) : on_(on) {
     if (!on) return;
     check(session_.open());
@@ -112,43 +117,31 @@ class Counters {
   void still_armed() const {
     if (on_) check(session_.armed());
   }
-  static constexpr const auto& names = pmu::event_names;
-
- private:
   template <class R>
   static R check(R r) {
-    if (!r) die("counters: " + r.error().step + " " + r.error().detail + " (they need root)");
+    if (!r) die("counters: " + r.error().step + " " + r.error().detail + " (needs root)");
     return r;
   }
-  bool on_;
-  pmu::Session session_;
-};
 #else
-class Counters {
- public:
+  static constexpr std::array<const char*, 0> names{};
   explicit Counters(bool on) {
     if (on) die("--counters needs an Apple silicon Mac");
   }
   std::array<u64, 0> read() const { return {}; }
   void still_armed() const {}
-  static constexpr std::array<const char*, 0> names{};
-};
 #endif
+};
 
 struct Bench {
   const Options& opt;
   wire::Bytes window;
   Reference want;
   Counters counters;
-
   std::vector<std::size_t> batch_ends;  // --tails: exclusive byte offsets
   std::vector<u64> stamps;
 
   Bench(const Options& o, wire::Bytes w, const Reference& r) : opt(o), window(w), want(r), counters(o.counters) {
-    // Reads every byte, so it also pulls the window into memory.
-    FieldSums got;
-    const auto frames = scan_events(window, [&](const Event& e) { return got.on(e); });
-    if (!frames || *frames != want.frames || got != want.fields) die("the window does not match its reference row");
+    if (hash_of(window) != want.hash) die("the window does not match its reference row");
     if (!opt.tails) return;
     std::size_t at = 0;
     for (u64 frame = 0; frame < want.frames; ++frame) {
@@ -158,12 +151,31 @@ struct Bench {
     stamps.resize(batch_ends.size() + 1);
   }
 
+  // Frames done, or 0 if the book rejected an update.
+  template <class Each>
+  u64 scan_window(Each&& each) {
+    if (!opt.tails) return wire::scan(window, each).value_or(0);
+    u64 frames = 0;
+    std::size_t from = 0;
+    stamps[0] = ticks();
+    for (std::size_t i = 0; i < batch_ends.size(); ++i) {
+      const auto r = wire::scan(window.subspan(from, batch_ends[i] - from), each);
+      if (!r) return 0;
+      frames += *r;
+      from = batch_ends[i];
+      stamps[i + 1] = ticks();
+    }
+    const auto r = wire::scan(window.subspan(from), each);
+    return r ? frames + *r : 0;
+  }
+
   // Runs work(), which returns the units done, until enough trials pass. reset() and
   // correct() are not timed. The first run warms up and is checked but not timed either.
   int run(const char* unit, u64 units, bool may_allocate, auto&& reset, auto&& work, auto&& correct) {
+    if (units == 0) die("the window has no work to time");
     reset();
     if (work() != units || !correct()) {
-      std::fputs("bench: the warm-up gave a wrong result\n", stderr);
+      std::fputs("bench: warm-up gave a wrong result\n", stderr);
       return 1;
     }
     std::printf("trial\tresult\tns_per_%s\tms\tminor_faults\tallocations", unit);
@@ -186,22 +198,21 @@ struct Bench {
       const auto after = process_state();
       counters.still_armed();
 
-      const Usage used = before && after ? after->usage - before->usage : Usage{};
-      const char* result = !before || !after || t1 <= t0       ? "REJECTED no measurement"
-                           : done != units                     ? "REJECTED incomplete"
-                           : used.read_from_disk()             ? "REJECTED read from disk"
-                           : allocs != 0 && !may_allocate      ? "REJECTED allocated"
-                           : !correct()                        ? "REJECTED wrong result"
-                                                               : "ok";
-      const u64 ns = ticks_to_ns(t1 - t0);
-      std::printf("%llu\t%s\t%s\t%llu\t%llu\t%zu", ull(attempt), result, milli(ns, units).c_str(), ull(ns / 1'000'000),
-                  ull(used.minor_faults), allocs);
+      const Trial trial{.measured = before && after && t1 > t0,
+                        .complete = done == units,
+                        .correct = done == units && correct(),
+                        .used = before && after ? after->usage - before->usage : Usage{},
+                        .forbidden_allocations = may_allocate ? 0 : allocs};
+      const char* rejected = trial.rejected();
+      const u64 ns = t1 > t0 ? ticks_to_ns(t1 - t0) : 0;
+      std::printf("%llu\t%s%s\t%s\t%llu\t%llu\t%zu", ull(attempt), rejected ? "REJECTED " : "", rejected ? rejected : "ok",
+                  milli(ns, units).c_str(), ull(ns / 1'000'000), ull(trial.used.minor_faults), allocs);
       // Counters start just below 2^64, so only the modular difference is meaningful.
       if (opt.counters)
         for (std::size_t i = 0; i < c0.size(); ++i) std::printf("\t%s", milli(c1[i] - c0[i], units).c_str());
       std::printf("\n");
       std::fflush(stdout);
-      if (std::string_view(result) != "ok") continue;
+      if (rejected) continue;
       picos.push_back(ns * 1000 / units);
       for (std::size_t i = 1; i < stamps.size(); ++i) batch_ticks.push_back(u32(stamps[i] - stamps[i - 1]));
     }
@@ -214,7 +225,7 @@ struct Bench {
                 milli(picos.front(), 1000).c_str(), milli(picos.back(), 1000).c_str(), unit);
     if (!batch_ticks.empty()) {
       std::ranges::sort(batch_ticks);
-      auto at = [&](u64 per_mille) { return ull(ticks_to_ns(batch_ticks[(batch_ticks.size() - 1) * per_mille / 1000])); };
+      auto at = [&](u64 pm) { return ull(ticks_to_ns(batch_ticks[(batch_ticks.size() - 1) * pm / 1000])); };
       std::printf("batch_of_64_ns\tp50\t%llu\tp99\t%llu\tp99.9\t%llu\tmax\t%llu\tbatches\t%zu\n", at(500), at(990),
                   at(999), at(1000), batch_ticks.size());
     }
@@ -222,40 +233,29 @@ struct Bench {
     return 0;
   }
 
-  int decode() {
-    FieldSums got;
-    return run(
-        "frame", want.frames, false, [&] { got = {}; },
-        [&] { return scan_events(window, [&](const Event& e) { return got.on(e); }).value_or(0); },
-        [&] { return got == want.fields; });
-  }
-
-  // Times book, with a Lookahead if ahead is set. reset() returns the book to empty.
+  // ahead makes v3 into v4.
   template <class Book>
-  int with(Book& book, auto&& reset, bool may_allocate, bool ahead = false) {
+  int time_book(bool may_allocate = false, bool ahead = false) {
+    Book book = [] {
+      if constexpr (requires { Book(kDayCaps); }) return Book(kDayCaps);
+      else return Book(kDayCaps.locates);
+    }();
     const bool b2 = opt.mode == "b2";
     std::vector<Event> events;
     if (b2) {
       events.reserve(want.fields.sum[0]);
-      (void)scan_events(window, [&](const Event& e) { return events.push_back(e), true; });
+      const auto r = scan_events(window, [&](const Event& e) { return events.push_back(e), true; });
+      if (!r || events.size() != want.fields.sum[0]) die("the window does not decode to its reference row");
     }
     auto rest = [](const auto&) { return true; };
     auto consume = wire::book_consumer(book, rest);
-    // The units done, or 0 if the book rejected an update.
-    auto scan = [&](auto&& each) -> u64 {
-      if (!opt.tails) return wire::scan(window, each).value_or(0);
-      u64 frames = 0;
-      std::size_t from = 0;
-      stamps[0] = ticks();
-      for (std::size_t i = 0; i < batch_ends.size(); ++i) {
-        const auto r = wire::scan(window.subspan(from, batch_ends[i] - from), each);
-        if (!r) return 0;
-        frames += *r;
-        from = batch_ends[i];
-        stamps[i + 1] = ticks();
+    auto reset = [&] {
+      if constexpr (requires { book.clear(); }) {
+        book.clear();
+        book.sink() = {};
+      } else {
+        book = Book(kDayCaps.locates);
       }
-      const auto r = wire::scan(window.subspan(from), each);
-      return r ? frames + *r : 0;
     };
     auto work = [&]() -> u64 {
       const std::size_t d = opt.depth, n = events.size();
@@ -270,13 +270,13 @@ struct Bench {
         }
         if (ahead) {
           Lookahead look(window, book, d);
-          return scan([&](const auto& m) {
+          return scan_window([&](const auto& m) {
             look.advance();
             return consume(m);
           });
         }
       }
-      if (!b2) return scan(consume);
+      if (!b2) return scan_window(consume);
       for (const Event& e : events)
         if (!apply(book, e)) return 0;
       return n;
@@ -288,95 +288,91 @@ struct Bench {
       if constexpr (requires { book.sink().value(); }) ok = ok && book.sink().value() == want.digest;
       return ok;
     };
-    const int rc = run(b2 ? "update" : "frame", b2 ? events.size() : want.frames, may_allocate, reset, work, correct);
+    const int rc = run(b2 ? "update" : "frame", b2 ? want.fields.sum[0] : want.frames, may_allocate, reset, work, correct);
     if constexpr (requires { book.recenters(); }) std::printf("recenters\t%llu\n", ull(book.recenters()));
     return rc;
   }
 
   template <class S>
   int book_run() {
-    const Caps& c = kDayCaps;
-    if (opt.book == "v0") {
-      V0Book<S> book(c.locates);
-      return with(book, [&] { book = V0Book<S>(c.locates); }, true);
-    }
-    auto fast = [&]<class Book>(Book book, bool may_allocate = false, bool ahead = false) {
-      return with(book, [&] {
-        book.clear();
-        book.sink() = {};
-      }, may_allocate, ahead);
-    };
-    if (opt.book == "v1") return fast(V1Book<S>(c), true);
-    if (opt.book == "v2") return fast(V2Book<S>(c));
-    if (opt.book == "v2b") return fast(V2bBook<S>(c));
-    if (opt.book == "v3") return fast(V3Book<S>(c));
-    if (opt.book == "v4") return fast(V3Book<S>(c), false, true);
+    const std::string_view b = opt.book;
+    if (b == "v0") return time_book<V0Book<S>>(true);
+    if (b == "v1") return time_book<V1Book<S>>(true);
+    if (b == "v2") return time_book<V2Book<S>>();
+    if (b == "v2b") return time_book<V2bBook<S>>();
+    if (b == "v3") return time_book<V3Book<S>>();
+    if (b == "v4") return time_book<V3Book<S>>(false, true);
     die("unknown book");
   }
 };
 
 int make_reference(wire::Bytes bytes, std::string_view file) {
-  Reference r;
-  r.bytes = bytes.size();
+  FieldSums fields;
   V0Book<> book(kDayCaps.locates);
-  const auto frames = scan_events(bytes, [&](const Event& e) { return r.fields.on(e) && apply(book, e); });
+  const auto frames = scan_events(bytes, [&](const Event& e) { return fields.on(e) && apply(book, e); });
   if (!frames) die("v0 rejected the window");
-  r.frames = *frames;
-  r.live_orders = book.live_orders();
-  r.digest = walk_digest(book);
-  std::printf("%s\n", r.row(file).c_str());
+  std::printf("%.*s\t%zu\t%llu\t%llu\t%llu\t%zu", int(file.size()), file.data(), bytes.size(), ull(hash_of(bytes)),
+              ull(*frames), ull(walk_digest(book)), book.live_orders());
+  for (const u64 s : fields.sum) std::printf("\t%llu", ull(s));
+  std::printf("\n");
   return 0;
-}
-
-u64 number(std::string_view s) {
-  u64 x = 0;
-  const auto [end, err] = std::from_chars(s.data(), s.data() + s.size(), x);
-  if (err != std::errc{} || end != s.data() + s.size() || x == 0) {
-    if (s != "0") die("bad number: " + std::string(s));
-  }
-  return x;
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
-  if (argc < 3) die("usage: bench reference BYTES FILE | bench b1|b2|b3 [options] FILE");
+int main(int argc, char** argv) try {
+  constexpr const char* kUsage = "usage: bench reference BYTES FILE | bench b1|b2|b3 [options] FILE";
+  if (argc < 3) die(kUsage);
   const std::string_view path = argv[argc - 1];
   const std::string_view file = path.substr(path.rfind('/') + 1);
   const Mapping map(argv[argc - 1]);
   Options o{.mode = argv[1]};
-  if (o.mode == "reference" && argc == 4) return make_reference(prefix(map.bytes(), number(argv[2])), file);
+  if (o.mode == "reference") {
+    if (argc != 4) die(kUsage);
+    return make_reference(prefix(map.bytes(), parse_u64(argv[2])), file);
+  }
   if (o.mode != "b1" && o.mode != "b2" && o.mode != "b3") die("unknown mode");
   for (int i = 2; i < argc - 1; ++i) {
     const std::string_view a = argv[i];
-    auto value = [&](std::string_view key, auto&& set) { return a.starts_with(key) && (set(a.substr(key.size())), true); };
     if (a == "--digest") o.digest = true;
     else if (a == "--tails") o.tails = true;
     else if (a == "--counters") o.counters = true;
-    else if (!value("--book=", [&](auto v) { o.book = v; }) && !value("--depth=", [&](auto v) { o.depth = number(v); }) &&
-             !value("--bytes=", [&](auto v) { o.bytes = number(v); }) &&
-             !value("--trials=", [&](auto v) { o.trials = number(v); }) &&
-             !value("--reference=", [&](auto v) { o.reference = v; }))
-      die("unknown option " + std::string(a));
+    else if (a.starts_with("--book=")) o.book = argv[i] + 7;
+    else if (a.starts_with("--depth=")) o.depth = parse_u64(a.substr(8));
+    else if (a.starts_with("--bytes=")) o.bytes = parse_u64(a.substr(8));
+    else if (a.starts_with("--trials=")) o.trials = parse_u64(a.substr(9));
+    else if (a.starts_with("--reference=")) o.reference = a.substr(12);
+    else die("unknown option " + std::string(a));
   }
+  if (o.digest && o.mode == "b1") die("--digest needs b2 or b3");
   if (o.tails && o.mode != "b3") die("--tails needs b3");
   if (o.depth > 31) die("--depth must be at most 31");
   if (o.trials == 0) die("--trials must be at least 1");
-  if (o.bytes > map.bytes().size()) die("--bytes is larger than the file");
+  if (o.bytes > map.bytes().size()) die("--bytes exceeds file size");
+  const Reference want = Reference::find(o.reference, file, o.bytes);
 #if defined(__APPLE__)
   // macOS has no pinning. This asks for the performance cores (SPEC §3).
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
   u64 memory = 0;
   std::size_t n = sizeof memory;
   ::sysctlbyname("hw.memsize", &memory, &n, nullptr, 0);
-  if (o.bytes + (u64{6} << 30) > memory) die("the window leaves less than 6 GiB for the books and the system");
+  const u64 events = o.mode == "b2" ? want.fields.sum[0] * sizeof(Event) : 0;
+  if (o.bytes + events + (u64{6} << 30) > memory) die("the window leaves less than 6 GiB for the books and the system");
 #endif
-  const Reference want = Reference::find(o.reference, file, o.bytes);
   Bench bench(o, map.bytes().first(o.bytes), want);
-  std::printf("run\t%.*s\tbook\t%s\tdepth\t%s\tdigest\t%d\tframes\t%llu\tupdates\t%llu\n", int(o.mode.size()),
-              o.mode.data(), o.mode == "b1" ? "-" : std::string(o.book).c_str(),
-              o.book == "v4" ? std::to_string(o.depth).c_str() : "-", o.digest, ull(want.frames),
-              ull(want.fields.sum[0]));
-  if (o.mode == "b1") return bench.decode();
+  const std::string depth_str = std::string_view(o.book) == "v4" ? std::to_string(o.depth) : "-";
+  std::printf("run\t%.*s\tbook\t%s\tdepth\t%s\tdigest\t%d\tframes\t%llu\tupdates\t%llu\tbytes\t%llu\thash\t%016llx\n", int(o.mode.size()),
+              o.mode.data(), o.mode == "b1" ? "-" : o.book, depth_str.c_str(), o.digest, ull(want.frames),
+              ull(want.fields.sum[0]), ull(want.bytes), ull(want.hash));
+  if (o.mode == "b1") {
+    FieldSums got;
+    return bench.run(
+        "frame", want.frames, false, [&] { got = {}; },
+        [&] { return scan_events(bench.window, [&](const Event& e) { return got.on(e); }).value_or(0); },
+        [&] { return got == want.fields; });
+  }
   return o.digest ? bench.book_run<DigestSink>() : bench.book_run<NullSink>();
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "bench: %s\n", e.what());
+  return 2;
 }

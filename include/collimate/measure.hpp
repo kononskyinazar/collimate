@@ -9,6 +9,7 @@
 #include <chrono>
 #endif
 
+#include <cstddef>
 #include <format>
 #include <optional>
 #include <string>
@@ -42,6 +43,22 @@ struct Usage {
             a.minor_faults - b.minor_faults};
   }
   bool read_from_disk() const noexcept { return (major_faults | pageins | disk_read_bytes) != 0; }
+};
+
+// One timed repetition (SPEC §7).
+struct Trial {
+  bool measured, complete, correct;
+  Usage used;
+  std::size_t forbidden_allocations;
+  // Why the trial does not count, or nullptr.
+  const char* rejected() const noexcept {
+    return !measured               ? "no measurement"
+           : !complete             ? "incomplete"
+           : used.read_from_disk() ? "read from disk"
+           : forbidden_allocations ? "allocated"
+           : !correct              ? "wrong result"
+                                   : nullptr;
+  }
 };
 
 struct ProcessState {

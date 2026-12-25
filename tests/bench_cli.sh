@@ -24,14 +24,30 @@ for args in --book=v0 --book=v1 --book=v2 --book=v2b --book=v3 --book=v4 '--book
   run b3 $args || fail "b3 $args: $(cat "$dir/out")"
   grep -q '^summary	median' "$dir/out" || fail "b3 $args printed no summary"
 done
+run b3 --book=v1
+awk -F '\t' '$2 == "ok" { n++; if ($6 == 0) bad = 1 } END { exit bad || n != 3 }' "$dir/out" ||
+  fail "v1's allocations were not counted: $(cat "$dir/out")"
 run b3 --book=v4 --tails || fail "tails: $(cat "$dir/out")"
 grep -q 'batches	12$' "$dir/out" || fail "tails: $(cat "$dir/out")"  # 3 trials of 300 / 64 batches
 
 cp "$dir/ref" "$dir/good"
-for column in 3 4 5 6 7; do  # frames, digest, live orders, updates, reference sum
-  awk -F '\t' -v OFS='\t' -v c=$column '{ $c = $c + 1; print }' "$dir/good" >"$dir/ref"
+for column in 4 5 6; do  # frames, digest, live orders
+  awk -F '\t' -v OFS='\t' -v c=$column '{ $c = 7; print }' "$dir/good" >"$dir/ref"
   run b3 --book=v3 && fail "accepted a wrong column $column"
+  grep -q 'warm-up gave a wrong result' "$dir/out" || fail "column $column: $(cat "$dir/out")"
 done
+awk -F '\t' -v OFS='\t' '{ $7 = $7 + 1; print }' "$dir/good" >"$dir/ref"
+run b1 && fail "b1 accepted a wrong update count"
+run b2 --book=v3 && fail "b2 accepted a wrong update count"
 cp "$dir/good" "$dir/ref"
+cp "$dir/day" "$dir/original"
+printf '\001' | dd of="$dir/day" bs=1 seek=12 conv=notrunc 2>/dev/null  # a timestamp, which no book reads
+run b3 --book=v3 && fail "accepted another window"
+grep -q 'does not match its reference row' "$dir/out" || fail "$(cat "$dir/out")"
+cp "$dir/original" "$dir/day"
 "$bench" b3 --bytes=$((size - 1)) --reference="$dir/ref" "$dir/day" 2>/dev/null && fail "accepted an unknown window"
+printf '\000\014S\000\000\000\000'$z6'O' >"$dir/empty"  # one frame, no updates
+"$bench" reference 14 "$dir/empty" >"$dir/ref" || fail "no reference row for a control frame"
+"$bench" b2 --bytes=14 --reference="$dir/ref" "$dir/empty" >/dev/null 2>"$dir/err"
+[ $? = 2 ] && grep -q 'no work' "$dir/err" || fail "timed an empty workload"
 exit 0
