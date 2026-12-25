@@ -271,11 +271,14 @@ struct Bench {
           return n;
         }
         if (ahead) {
-          Lookahead look(window, book, d);
-          return scan_window([&](const auto& m) {
-            look.advance();
-            return consume(m);
-          });
+          if (!opt.tails) return scan_ahead(window, book, consume, d).value_or(0);
+          u64 frame = 0;
+          stamps[0] = ticks();
+          return scan_ahead(window, book, [&](const auto& m) {
+            const bool ok = consume(m);
+            if (++frame % kBatch == 0) stamps[frame / kBatch] = ticks();
+            return ok;
+          }, d).value_or(0);
         }
       }
       if (!b2) return scan_window(consume);

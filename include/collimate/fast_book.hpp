@@ -401,6 +401,10 @@ class DenseLadder {
     for (const auto& e : h.overflow.entries()) ok &= h.slot_of(s, key_of(s, e.key)) >= W;
     return ok;
   }
+  // The start of each side: the anchor, the summary and the first words.
+  void prefetch() const noexcept {
+    for (const Half& h : halves_) __builtin_prefetch(&h, 1);
+  }
   u64 recenters() const noexcept { return u64(halves_[0].recenters) + halves_[1].recenters; }
 
  private:
@@ -628,6 +632,14 @@ class FastBook {
   }
   void prefetch_order(u64 ref) const noexcept requires requires(const Refs& r) { r.ring_slot(ref); } {
     __builtin_prefetch(&orders_[*refs_.ring_slot(ref)], 1);
+  }
+
+  // Any locate. One that is out of range gives a useless hint.
+  void prefetch_ladder(u16 loc) const noexcept {
+    if constexpr (requires(const Ladder& l) { l.prefetch(); }) {
+      const u32 at = mine_.index(loc);
+      ladders_[at < ladders_.size() ? at : 0].prefetch();
+    }
   }
 
   u64 recenters() const noexcept requires requires(const Ladder& l) { l.recenters(); } {

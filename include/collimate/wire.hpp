@@ -305,13 +305,26 @@ struct Access {
   if (left >= 3 && e.length > 0) e.tag = std::to_integer<u8>(b[off + 2]);
   return std::unexpected(e);
 }
+
+template <class M>
+bool side_ok(const std::byte* p) noexcept {
+  if constexpr (M::side_at == 0) return true;
+  else {
+    const int side = std::to_integer<int>(p[M::side_at]);
+    return (side - 'B') * (side - 'S') == 0;
+  }
+}
+template <class M>
+bool printable_ok(const std::byte* p) noexcept {
+  if constexpr (M::printable_at == 0) return true;
+  else return p[M::printable_at] == std::byte{'Y'} || p[M::printable_at] == std::byte{'N'};
+}
 }  // namespace detail
 
+// Scans from cur, where frame number `frame` starts, to the end of bytes.
 template <Consumer C>
-Result scan(Bytes bytes, C&& consume) {
-  const std::byte* cur = bytes.data();
-  const std::byte* const end = cur + bytes.size();
-  u64 frame = 0;
+Result scan_from(Bytes bytes, const std::byte* cur, u64 frame, C&& consume) {
+  const std::byte* const end = bytes.data() + bytes.size();
   while (cur != end) {
     const std::size_t left = static_cast<std::size_t>(end - cur);
     if (left < 2) [[unlikely]] return detail::fail(bytes, cur, frame, Fault::truncated);
@@ -322,14 +335,9 @@ Result scan(Bytes bytes, C&& consume) {
 #define COLLIMATE_WIRE_CASE(M)                                                                       \
   case M::tag: {                                                                                     \
     if (n != M::length) [[unlikely]] return detail::fail(bytes, cur, frame, Fault::bad_length);      \
-    if constexpr (M::side_at != 0) {                                                                 \
-      const int side = std::to_integer<int>(p[M::side_at]);                                          \
-      if ((side - 'B') * (side - 'S') != 0) [[unlikely]]                                             \
-        return detail::fail(bytes, cur, frame, Fault::bad_side);                                     \
-    }                                                                                                \
-    if constexpr (M::printable_at != 0)                                                              \
-      if (p[M::printable_at] != std::byte{'Y'} && p[M::printable_at] != std::byte{'N'}) [[unlikely]] \
-        return detail::fail(bytes, cur, frame, Fault::bad_printable);                                \
+    if (!detail::side_ok<M>(p)) [[unlikely]] return detail::fail(bytes, cur, frame, Fault::bad_side);\
+    if (!detail::printable_ok<M>(p)) [[unlikely]]                                                    \
+      return detail::fail(bytes, cur, frame, Fault::bad_printable);                                  \
     const M view = detail::Access::make<M>(p);                                                       \
     if (!consume(view)) [[unlikely]] return detail::fail(bytes, cur, frame, Fault::rejected);        \
     cur += 2 + M::length;                                                                            \
@@ -343,6 +351,34 @@ Result scan(Bytes bytes, C&& consume) {
     ++frame;
   }
   return frame;
+}
+
+template <Consumer C>
+Result scan(Bytes bytes, C&& consume) {
+  return scan_from(bytes, bytes.data(), 0, consume);
+}
+
+// For a caller that has found where a frame starts (at f, with all of it readable) and dispatches
+// on the tag itself. After bad_frame, scan_from the same frame says what is wrong with it.
+enum class Step : u8 { rejected, ok, bad_frame };
+
+template <class M, class C>
+[[gnu::noinline]] Step step_as(const std::byte* f, C& consume) {
+  const std::byte* const p = f + 2;
+  if (detail::load_be<u16>(f) != M::length || !detail::side_ok<M>(p) || !detail::printable_ok<M>(p)) [[unlikely]]
+    return Step::bad_frame;
+  return static_cast<Step>(consume(detail::Access::make<M>(p)));
+}
+
+template <class C>
+[[gnu::noinline]] Step step(const std::byte* f, C& consume) {
+  switch (static_cast<char>(f[2])) {
+#define COLLIMATE_WIRE_CASE(M) \
+  case M::tag: return step_as<M>(f, consume);
+    COLLIMATE_WIRE_MESSAGES(COLLIMATE_WIRE_CASE)
+#undef COLLIMATE_WIRE_CASE
+    default: return Step::bad_frame;
+  }
 }
 
 template <class B>
