@@ -17,10 +17,10 @@ inline constexpr u16 kTraceLocates = 3;
 // Every level holds one of at most 200 live orders, plus the one a replace is adding.
 inline constexpr Caps kTraceCaps{256, 256, kTraceLocates, 256};
 
-// Valid adversarial trace: 3 symbols, crowded prices near the touch, far prices
+// Valid adversarial trace: a few symbols, crowded prices near the touch, far prices
 // that move a 64-tick window, sub-penny and extreme prices, ring and low-32-bit ref
 // collisions, older references, references that wrap below 0, same-price replaces, and pool-slot reuse.
-inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
+inline std::vector<Event> make_trace(u64 seed, std::size_t n, u16 locates = kTraceLocates) {
   std::mt19937_64 rng(seed);
   // Not std::uniform_int_distribution, whose results differ between libraries.
   auto pick = [&](u64 lo, u64 hi) { return lo + rng() % (hi - lo + 1); };
@@ -53,7 +53,7 @@ inline std::vector<Event> make_trace(u64 seed, std::size_t n) {
   while (out.size() < n) {
     const u64 roll = pick(0, 99);
     if (live.empty() || (roll < 42 && live.size() < 200)) {
-      const Live o{fresh(), u16(pick(0, kTraceLocates - 1)), u32(pick(1, 500)), price()};
+      const Live o{fresh(), u16(pick(0, locates - 1)), u32(pick(1, 500)), price()};
       out.push_back({o.ref, 0, o.qty, o.px, o.loc, 'A', u8(pick(0, 1))});
       live.push_back(o);
       continue;

@@ -14,8 +14,9 @@ using namespace fixture;
 
 namespace {
 
+constexpr u16 kLocates = 5;  // enough that each of 3 or 4 shards gets one
 using Small = V3Book<DigestSink, 64>;
-Small small() { return Small(kTraceCaps, RingRefIndex(kTraceCaps.orders, 6)); }
+Small small() { return Small({kTraceCaps.orders, kTraceCaps.levels, kLocates, kTraceCaps.levels_per_side}, RingRefIndex(kTraceCaps.orders, 6)); }
 
 void clear(auto& v5) {
   v5.clear();
@@ -47,20 +48,21 @@ int main() {
   {
     Sharded<Small, FrameCheck> v5(1, small);
     const auto pairs = encode({{1, 0, 5, 500, 1, 'A', 0}, {1, 0, 0, 0, 1, 'D', 0}, {2, 0, 5, 500, 1, 'A', 0}, {2, 0, 0, 0, 1, 'D', 0}});
-    const auto once = verify_sharded(pairs, kTraceLocates, v5, 4);
+    const auto once = verify_sharded(pairs, kLocates, v5, 4);
     CHECK(once.frames == wire::Result(4) && !once.mismatch);
   }
 
   // More than one ring of chunks, so the router also waits for the workers.
-  const auto day = encode(make_trace(1, 120'000));
+  const auto day = encode(make_trace(1, 120'000, kLocates));
   CHECK(day.size() > 3 * 1024 * 1024);
   for (const u32 shards : {1u, 2u, 3u, 4u}) {
     Sharded<Small, FrameCheck> v5(shards, small);
-    const auto whole = verify_sharded(day, kTraceLocates, v5, ~u64{0});
+    const auto whole = verify_sharded(day, kLocates, v5, ~u64{0});
     check_verified(whole);
     CHECK_EQ(whole.cuts, 1u);
+    for (const u64 n : whole.shard_frames) CHECK(n > 0);
     clear(v5);
-    const auto pieces = verify_sharded(day, kTraceLocates, v5, 9'973);
+    const auto pieces = verify_sharded(day, kLocates, v5, 9'973);
     check_verified(pieces);
     CHECK(pieces.cuts > 10 && pieces.digest == whole.digest);
   }
@@ -88,14 +90,14 @@ int main() {
   CHECK(!same_verdict(bad));
   CHECK(same_verdict(day));  // and the object still works
 
-  const auto tiny = encode(make_trace(4, 12));
+  const auto tiny = encode(make_trace(4, 12, kLocates));
   for (std::size_t n = 0; n <= tiny.size(); ++n)
     (void)same_verdict({tiny.begin(), tiny.begin() + std::ptrdiff_t(n)});  // a copy, so ASan sees its end
 
   std::mt19937_64 rng(6);
   std::size_t rejected = 0;
   for (int i = 0; i < 500; ++i) {
-    auto damaged = encode(make_trace(100 + u64(i) % 20, 120));
+    auto damaged = encode(make_trace(100 + u64(i) % 20, 120, kLocates));
     damaged[rng() % damaged.size()] ^= std::byte(1 + rng() % 255);
     rejected += !same_verdict(damaged);
   }
