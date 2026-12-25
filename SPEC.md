@@ -79,7 +79,7 @@ Always-on checks that read only lines the handler already loads: side/printable 
 - **DenseLadder<W> (v3):** per side: anchor, `u64 sum` + `bits[W/64]`, `u32 slot[W]` (level indices), sorted overflow vector (searched from the end for 4 entries, then by halves). Whole-cent ticks only (`px % 100 != 0` → overflow). `best() = min(window via ctz, overflow.back())`, so **correctness is independent of the anchor policy**. When an add goes to the overflow and the side's best is then a whole-cent overflow price, recenter; the new anchor puts that best at W/8. A recenter merges the window into the overflow in place and moves back what fits, so it moves (key, level index) pairs, needs no scratch memory and does not allocate. Count recenters and report them with tail figures. W is a power of two from 64 to 4096, stored inline. Neither day meets p99.9 at any supported W, so A8 falls back to 4096. **W = 1024 is the default.** It covers 99.50% (01302019) and 97.24% (12302019) of the A8 distances, which leave out sub-penny prices and empty sides, so this is not a window hit rate. Ladders for 10,000 locates take about 85 MB at 1024 and 339 MB at 4096, without the overflow, and both ran equally fast (below). The W5 sweep (§7) gives 18.7 ns at 1024 and 18.3 at 4096, which is 2% for four times the memory, so 1024 stays.
 - **Recorded prediction:** v2b→v3 is small or negative (E/C/X/D already bypass the ladder). v3→v4 is the large step.
 - **First look (W3, not a benchmark): the v2b→v3 prediction looks wrong.** First 40,000,000 frames of 01302019, `replay` unwarmed, Low Power Mode on, 5 interleaved runs each, median (range) in ns/frame: v2b 81 (81–82), v3 W=256 65 (64–66), W=1024 61 (60–62), W=4096 60 (60–61). All 20 runs ended with the same digest.
-- **Measured (§7):** v2b→v3 is 29.9 to 21.3 ns (−29%) and v3→v4 is 21.3 to 17.2 ns (−19%). The v3 prediction was wrong. v3 cuts 8.7 ns and v4 4.1, so v3 is the larger step.
+- **Measured (§7):** v2b→v3 is 30.1 to 19.0 ns (−37%) and v3→v4 is 19.0 to 12.4 ns (−35%). The v3 prediction was wrong. v3 cuts 11.1 ns and v4 6.6, so v3 is the larger step.
 
 ### 5.5 v4: read ahead, apply in groups
 
@@ -168,35 +168,47 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 - **Protocol:** verify input identity; preflight memory (mapping + arenas + slack + OS); fault in and touch everything; one untimed identical replay, verified; reset to identical logical state keeping pages resident; 5 accepted repetitions (≤10 attempts), each shown with median and range, no outlier deletion. Reject a trial on: nonzero Δmajor faults / Δpageins / Δdisk bytes read; any intercepted allocation (v2+); invalid timer; replay not completed; frame/update counts not exactly the frozen interval's (checked in release, assertions off); output mismatch; B1 sums ≠ the interval's reference totals. Log rejections. Cuts are frozen before timing; any preceding prefix is replayed untimed before each trial. Denominators: B1/B3/B4 per raw frame, B2 per update. Report minor faults, peak RSS, page-ins/compression.
 - **Mac tails:** exclusive end offsets of 64-frame batches built before timing; successive `mach_absolute_time` stamps at batch ends after an initial baseline (short remainder processed outside the histogram); report ns per 64 (p50/p99/p99.9/max) — labeled batch tails, never per-message. x86 (optional): serialized rdtsc pairs per message, empty-pair cost reported.
 - **Counters per headline row:** cycles/msg, instructions/msg, IPC, branch-misses/msg, L1D refills/msg (exact event names), plus allocs (0), peak RSS, bytes/live order, recenters, dataset hash, flags. x86 adds LLC/dTLB misses and MLP (`L1D_PEND_MISS`).
-- **Results.** Apple M5, Darwin 25.6, Apple Clang 21 `-O3`, on battery, Low Power Mode off. The first 4,499,999,989 bytes (147,387,197 frames) of 01302019, 5 accepted trials after a warm-up, none rejected. Every trial ended with v0's digest. v0 to v4 are B3 (`docs/bench/m5.txt`), v5 is B4 (`docs/bench/m5-v5.txt`).
+- **Results.** Apple M5, Darwin 25.6, Apple Clang 21 `-O3`, on battery, Low Power Mode off, code 6f9825d. The first 4,499,999,989 bytes (147,387,197 frames) of 01302019, 5 accepted trials after a warm-up, none rejected. Every trial ended with v0's digest. v0 to v4 are B3 (`docs/bench/m5.txt`), v5 is B4 (`docs/bench/m5-v5.txt`).
 
   | Book | Cores | ns/frame, median (range) | Million frames/s | Allocates |
   |---|---|---|---|---|
-  | v0 | 1 | 218.3 (218.1–219.2) | 4.6 | yes |
-  | v1 | 1 | 99.9 (99.8–100.1) | 10.0 | yes |
-  | v2 | 1 | 39.2 (39.1–39.3) | 25.5 | no |
-  | v2b | 1 | 29.9 (29.9–30.0) | 33.4 | no |
-  | v3 | 1 | 21.3 (21.3–21.5) | 47.0 | no |
-  | **v4** | 1 | **17.2 (17.1–17.3)** | **58.2** | no |
-  | **v5, S=3** | 4 | **6.7 (6.6–6.8)** | **149.2** | no |
+  | v0 | 1 | 216.8 (214.9–218.6) | 4.6 | yes |
+  | v1 | 1 | 98.8 (98.5–99.0) | 10.1 | yes |
+  | v2 | 1 | 38.7 (38.6–39.0) | 25.8 | no |
+  | v2b | 1 | 30.1 (30.0–30.2) | 33.2 | no |
+  | v3 | 1 | 19.0 (18.9–19.1) | 52.6 | no |
+  | **v4** | 1 | **12.4 (12.4–12.6)** | **80.4** | no |
+  | **v5, 9 workers** | 10 | **2.58 (2.54–2.60)** | **387** | no |
 
-  Each log has two runs of some books, and the table has the later one: v3 and v4 from `m5.txt` (the earlier runs gave 21.2 and 17.7), v5 from `m5-v5.txt` (6.8). `m5-v5.txt` also has two v4 runs, 17.8 and 17.1. B1 (decode only) is 4.5 ns. DigestSink adds 1.0 ns to v4. B2 on the first 37,086,847 updates, in ns/update: v2b 31.6, v3 23.3, v4 19.0. The v4 distance sweep on that window: d=0 25.9, 1 23.2, 2 21.6, 4 20.3, 8 19.7, 16 19.6, 31 19.6.
-  Batches of 64 frames, in ns: v3 p50 1,333, p99 2,833, p99.9 10,083, max 82,375. v4 p50 1,041, p99 2,416, p99.9 8,833, max 50,625. These are batch times, not message latencies.
+  Each log has two runs of some books, and the table has the later one from its log. The other runs gave v3 18.6, v4 12.3 (`m5.txt`), 12.3 and 12.2 (`m5-v5.txt`), and v5 2.57. B1 (decode only) is 4.4 ns. DigestSink adds 0.6 ns to v4. B2 on the first 37,086,847 updates, in ns/update: v2b 29.9, v3 18.3, v4 13.9. The v4 distance sweep on that window: d=0 17.5, 1 15.9, 2 15.0, 4 13.8, 8 12.9, 16 12.8, 31 12.9.
+  Batches of 64 frames, in ns: v3 p50 1,208, p99 2,458, p99.9 4,166, max 161,583. v4 p50 791, p99 2,000, p99.9 3,625, max 196,791. These are batch times, not message latencies.
 - **B4 (v5).** Timed from the start of `run` to the end of the last worker, so it includes waking the workers.
 
   | Workers | Threads | ns/frame, median (range) | Million frames/s per thread |
   |---|---|---|---|
-  | 1 | 2 | 18.4 (18.4–18.6) | 27.1 |
-  | 2 | 3 | 9.4 (9.1–9.5) | 35.6 |
-  | 3 | 4 | 6.7 (6.6–6.8) | 37.3 |
-  | 4 | 5 | 6.5 (6.4–6.6) | 30.6 |
-  | 6 | 7 | 5.2 (5.2–5.3) | 27.3 |
+  | 1 | 2 | 14.9 (14.8–15.0) | 33.7 |
+  | 2 | 3 | 6.80 (6.73–6.85) | 49.0 |
+  | 3 | 4 | 4.70 (4.70–4.72) | 53.1 |
+  | 4 | 5 | 3.84 (3.83–3.87) | 52.1 |
+  | 6 | 7 | 3.01 (2.99–3.04) | 47.4 |
+  | 8 | 9 | 2.70 (2.68–2.83) | 41.2 |
+  | **9** | **10** | **2.58 (2.54–2.60)** | **38.7** |
+  | 10 | 11 | 2.65 (2.61–2.67) | 34.3 |
 
-  - **Speedup.** v5 with S=3 is 2.6 times as fast as v4 and uses 4 cores. Per core it is slower than v4. More than 4 threads cannot all run on P-cores at the same time.
-  - **Limit.** v5 with workers that only count frames takes 2.3 ns on the small window, against 7.3 for v5, so the workers are the limit. The busiest worker gets 35.0% of the headline window. At 6.7 ns per frame overall that is 19.2 ns for each of its own frames, 12% more than v4.
-  - **Heat.** v5 slows down when it runs without a pause. On the small window it went from 7.4 to 8.2 ns within half a minute, and a minute of rest brought it back to 7.4. macOS reported no thermal warning. The rows above each follow a minute of rest. `docs/bench/m5.txt` also has v5 rows taken after 8 minutes of other benchmarks. There S=3 gave 9.1 and 10.3.
+  - **Speedup.** v5 with 9 workers uses all 10 cores (4 fast, 6 slow) and is 4.8 times as fast as v4. Per core it is slower than v4. Peak memory is 5.46 GB against 5.10 GB for v4. Both include the 4.5 GB file window.
+  - **Limit.** @LIMIT@
+  - **Heat.** v5 slows down when it runs without a pause, so each row follows a minute of rest.
+- **The speed work after W5.** PR #5 took 17.1 ns for v4 and, with 9 workers, 3.98 to 4.00 for v5 (its published row was 6.7 with 3 workers). Both v5 versions ran in turn on the headline window, and the new one took 2.72 to 2.74 before the last change, the larger ring of the single book. The largest parts, each timed in turn against the code before it on the small window:
+
+  | Change | v4 | v5, 9 workers |
+  |---|---|---|
+  | Groups of four frames, ladder hint | −10.8% | −5.4% |
+  | 2^24 reference slots instead of 2^22 | −12% | not used there |
+  | `ref >> 2` in the partitions' rings | 0 | −7.2% |
+
+  The first round also added partitions that any worker can take, a faster router, and order removal that copies the order once.
 - **Counters and what they show (W4).**
-  `docs/bench/m5-counters.txt`, run as root on the W4 code (55c76fd), same window, none rejected. Medians per frame. That code is older than the unlink change below, so its times are up to 6% higher than the table above. Counts include kernel work. Refills and load misses are `ARM_L1D_CACHE_REFILL` and `ARM_L1D_CACHE_LMISS_RD`.
+  `docs/bench/m5-counters.txt`, run as root on the W4 code (55c76fd), same window, none rejected. Medians per frame. **That code is older than the speed work, so these counts do not explain the current v3 to v5 times.** Counts include kernel work. Refills and load misses are `ARM_L1D_CACHE_REFILL` and `ARM_L1D_CACHE_LMISS_RD`.
 
   | | ns | Cycles | Instructions | IPC | Branch misses | L1D refills | L1D load misses |
   |---|---|---|---|---|---|---|---|
@@ -215,7 +227,7 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 
   **Conventions.** B3 and B4 check frames, the final digest and the live orders, not a separate update count. The median of an even number of trials is the upper middle one. `bench` checks disk reads with page-ins and bytes read on macOS, and with major faults everywhere.
   **Gaps.** `bench` does not report bytes per live order or memory compression. The full day does not fit in 16 GB with the books (A9), so the headline is this window. Full-day speed is not claimed.
-- **Recorded hypotheses (Gemini r1, to be confirmed or refuted):** M5 B3 credible 6.5–8.5 ns/msg (stretch 4.8–6.0), **not reached: v4 takes 17.2**; M5 B4 (1 router + 3 workers) 2.4–3.2 ns/msg aggregate, **not reached: 6.7**; router ceiling ~6 cycles/msg, **not shown: 2.3 ns with workers that only count frames, about 10 cycles at the 4.3 GHz of the counter run**. These are predictions, not claims.
+- **Recorded hypotheses (Gemini r1, to be confirmed or refuted):** M5 B3 credible 6.5–8.5 ns/msg (stretch 4.8–6.0), **not reached: v4 takes 12.4**; M5 B4 (1 router + 3 workers) 2.4–3.2 ns/msg aggregate, **not reached with 3 workers: 4.7. 9 workers reach 2.58**; router ceiling ~6 cycles/msg, **not shown: 2.3 ns with workers that only count frames, about 10 cycles at the 4.3 GHz of the counter run**. These are predictions, not claims.
 - **What did not work, and what did** (`scripts/experiments.py`, `docs/bench/m5-experiments.txt`). Each variant patches the shipped code. First 1,199,999,970 bytes of 01302019, medians of 3 rounds in ns/frame, with a rest before each run. v4 is 18.7 there, v4 with DigestSink 19.8, v2b 30.9 and v5 7.3.
 
   | Variant | ns/frame | Shipped | |
