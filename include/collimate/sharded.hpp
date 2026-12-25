@@ -185,7 +185,7 @@ class Sharded {
   // Each one is acq_rel: the next owner sees the chunk and the book as the last one left them.
   // - routed_ is set after the last bit. A worker that sees routed_ and then an empty ready_ can
   //   leave, because every chunk that remains belongs to an owner, who applies it before leaving.
-  // - After an error stop_ ends every loop here, and run() resets all of this state.
+  // - After an error stop_ ends every worker loop and every wait of the router, and run() resets all of this state.
   void publish(u32 p) noexcept {
     if (shards_[p].queued.fetch_add(1, std::memory_order_acq_rel) == 0)
       ready_.fetch_or(u64{1} << p, std::memory_order_release);
@@ -304,7 +304,7 @@ class Sharded {
     return true;
   }
 
-  // Needs ownership of s, and gives it up when no chunk is queued.
+  // Needs ownership of s, and gives it up when no chunk is queued. Leaves early after an error.
   bool drain(Shard& s) noexcept {
     auto rest = [](const auto&) { return true; };
     auto consume = wire::book_consumer(s.book, rest);
@@ -316,7 +316,7 @@ class Sharded {
       if (!r) return false;
       s.frames += *r;
       free_[chunk / 64].fetch_or(u64{1} << (chunk % 64), std::memory_order_release);
-    } while (s.queued.fetch_sub(1, std::memory_order_acq_rel) != 1);
+    } while (s.queued.fetch_sub(1, std::memory_order_acq_rel) != 1 && !stop_.load(std::memory_order_relaxed));
     return true;
   }
 
