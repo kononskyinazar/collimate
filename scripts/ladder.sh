@@ -2,6 +2,7 @@
 # Every row of docs/bench, one process each, one after another. Takes about 9 minutes.
 #   scripts/ladder.sh > OUT                     without CPU counters
 #   sudo scripts/ladder.sh --counters > OUT     with them (macOS)
+#   scripts/ladder.sh --shards > OUT            v5 instead, about 9 minutes, resting before each run
 set -eu
 cd "$(dirname "$0")/.."
 bench=build/release/bench
@@ -25,11 +26,19 @@ if [ "$(uname)" = Darwin ]; then
 fi
 uptime | sed 's/^.*load/# load/'
 
+# Four busy cores slow down within a minute on the M5 (SPEC §7).
+rested() { sleep 60; run $headline "$@"; }
+if [ "${1:-}" = --shards ]; then
+  rested b3 --book=v4
+  for shards in 3 1 2 4 6 3; do rested b4 --shards=$shards; done
+  rested b3 --book=v4
+  exit
+fi
+
 run $headline b1 "$@"
 # v3 and v4 run twice, before and after the slow books, to show any drift.
 for book in v4 v3 v2b v2 v1 v0 v3 v4; do run $headline b3 --book=$book "$@"; done
 run $headline b3 --book=v4 --digest "$@"
 for book in v3 v4; do run $headline b3 --book=$book --tails; done
-[ "${1:-}" = --counters ] || for shards in 1 2 3 4 6 3; do run $headline b4 --shards=$shards; done
 for book in v2b v3 v4; do run $small b2 --book=$book "$@"; done
 for depth in 0 1 2 4 8 16 31; do run $small b3 --book=v4 --depth=$depth "$@"; done

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Time variants that did not ship against the code that did (SPEC §7, "What did not work").
 
-usage: experiments.py [--rounds N] [--trials N] [--list] [NAME-FILTER ...]
+usage: experiments.py [--rounds N] [--trials N] [--rest SECONDS] [--list] [NAME-FILTER ...]
 
 Each variant patches a copy of the headers and bench. All builds finish before the first run.
 Runs go one at a time, and each round runs the shipped code next to its variants. bench checks
@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FILE = ROOT / "data" / "01302019.NASDAQ_ITCH50"
@@ -158,6 +159,7 @@ def main():
     args = argparse.ArgumentParser()
     args.add_argument("--rounds", type=int, default=3)
     args.add_argument("--trials", type=int, default=3)
+    args.add_argument("--rest", type=int, default=5, help="before each run, because a hot machine is slower")
     args.add_argument("--list", action="store_true")
     args.add_argument("filters", nargs="*")
     args = args.parse_args()
@@ -175,6 +177,7 @@ def main():
             for mode in dict.fromkeys(v.base for v in chosen):
                 runs = [(mode, exes[0]), *((v.name, exe) for v, exe in zip(chosen, exes[1:]) if v.base == mode)]
                 for name, exe in runs[::-1] if i % 2 else runs:  # so that drift favours neither side
+                    time.sleep(args.rest)
                     times[name].append(time_one(exe, mode, args.trials))
     show = lambda t: f"{sorted(t)[len(t) // 2]:.2f}\t{min(t):.2f}\t{max(t):.2f}"
     print("variant\tns_per_frame\tmin\tmax\tshipped\tmin\tmax")
