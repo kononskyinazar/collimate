@@ -1,4 +1,4 @@
-// FlatRefIndex and RingRefIndex against std::unordered_map, held near full load,
+// FlatRefIndex, RingRefIndex and ShardRefIndex against std::unordered_map, held near full load,
 // with references that share their low 32 bits or their ring slot.
 #include <random>
 #include <unordered_map>
@@ -56,6 +56,8 @@ int main() {
     stress(FlatRefIndex(kLive), 1, low_mask);
     stress(RingRefIndex(kLive, 6), 2, low_mask);
     stress(RingRefIndex(kLive, 12), 3, low_mask);
+    stress(ShardRefIndex(kLive, 6), 4, low_mask);
+    stress(ShardRefIndex(kLive, 12), 5, low_mask);
   }
 
   std::vector<Order> pool(3);
@@ -64,4 +66,13 @@ int main() {
   RingRefIndex ring(2, 6);
   CHECK(flat.insert(5, 1, pool.data()) && !flat.insert(5, 2, pool.data()));
   CHECK(ring.insert(5, 1, pool.data()) && !ring.insert(5, 2, pool.data()));
+
+  // 4 and 5 share a slot and are not duplicates. A cleared index forgets the ring and the spill.
+  pool[2].ref = 4;
+  ShardRefIndex shard(2, 6);
+  CHECK(shard.ring_slot(4) == shard.ring_slot(5) && shard.ring_slot(4) != shard.ring_slot(8));
+  CHECK(shard.insert(5, 1, pool.data()) && !shard.insert(5, 2, pool.data()) && shard.insert(4, 2, pool.data()));
+  CHECK(shard.find(5, pool.data()) == 1 && shard.find(4, pool.data()) == 2 && shard.count() == 2);
+  shard.clear();
+  CHECK(shard.count() == 0 && !shard.find(5, pool.data()) && !shard.find(4, pool.data()));
 }

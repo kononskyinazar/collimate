@@ -179,24 +179,28 @@ class FlatRefIndex {
 
 // v2b. Direct-mapped by the low bits of the reference. An insert into an
 // occupied slot moves the older live order to the spill table.
-class RingRefIndex {
+// The day's references come from several streams that each count up by 4, so neighbours of
+// one symbol are at least 4 apart. kShift = 2 packs them into fewer cache lines, which pays
+// in a shard, where most slots stay empty.
+template <int kShift>
+class BasicRingRefIndex {
  public:
-  explicit RingRefIndex(u32 max_live, int bits = 22)
+  explicit BasicRingRefIndex(u32 max_live, int bits = 22)
       : ring_(std::size_t(1) << bits), mask_(ring_.size() - 1), spill_(max_live) {}
 
   u32 find(u64 ref, const Order* pool) const noexcept {
-    const u32 i = ring_[ref & mask_];
+    const u32 i = ring_[ref >> kShift & mask_];
     return i && pool[i].ref == ref ? i : spill_.find(ref, pool);
   }
   // Misses a duplicate that sits in the spill; v0 catches it (SPEC §5.3).
   bool insert(u64 ref, u32 idx, const Order* pool) noexcept {
-    u32& slot = ring_[ref & mask_];
+    u32& slot = ring_[ref >> kShift & mask_];
     if (slot && (pool[slot].ref == ref || !spill_.insert(pool[slot].ref, slot, pool))) [[unlikely]] return false;
     slot = idx;
     return true;
   }
   u32 take(u64 ref, const Order* pool) noexcept {
-    u32& slot = ring_[ref & mask_];
+    u32& slot = ring_[ref >> kShift & mask_];
     return slot && pool[slot].ref == ref ? std::exchange(slot, 0u) : spill_.take(ref, pool);
   }
   std::size_t count() const noexcept {
@@ -207,13 +211,15 @@ class RingRefIndex {
     spill_.clear();
   }
   // The slot ref belongs in, which may hold another order.
-  const u32* ring_slot(u64 ref) const noexcept { return &ring_[ref & mask_]; }
+  const u32* ring_slot(u64 ref) const noexcept { return &ring_[ref >> kShift & mask_]; }
 
  private:
   std::vector<u32> ring_;
   u64 mask_;
   FlatRefIndex spill_;
 };
+using RingRefIndex = BasicRingRefIndex<0>;
+using ShardRefIndex = BasicRingRefIndex<2>;
 
 // Price -> level index for both sides of one symbol, 0 = absent.
 template <class L>
