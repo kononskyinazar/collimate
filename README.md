@@ -85,3 +85,7 @@ build/release/bench b3 --book=v4 --bytes=4499999989 data/01302019.NASDAQ_ITCH50
 - It replays files. It has no network code, and the times are throughput, not the latency of one message.
 - The speed is for a 4.5 GB window, because the full day and the books do not fit in 16 GB together. The full days were used to check results.
 - Speed was measured on one machine, an Apple M5. CI checks correctness on x86-64 Linux, but nothing was timed there.
+
+## License
+
+[MIT](LICENSE). The market data belongs to NASDAQ and is not included.
