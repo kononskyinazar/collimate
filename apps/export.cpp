@@ -2,6 +2,8 @@
 //   export FILE DIR SYMBOLS     writes DIR/SYMBOL.day for each name in the comma list
 // docs/export-format.md defines the format. Files appear only after the whole input was read and every
 // file was written without an error.
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -83,16 +85,14 @@ struct Close {
   void operator()(std::FILE* f) const { std::fclose(f); }
 };
 
-// One symbol's file. It is written as SYMBOL.day.tmp until publish().
+// One symbol's file. Until publish() its name is SYMBOL.day.PID.tmp, so two runs never share one.
 class Day {
  public:
   Day(const std::filesystem::path& dir, std::string_view symbol)
-      : symbol_(symbol), path_(dir / (symbol_ + ".day")), tmp_(path_.string() + ".tmp") {
+      : symbol_(symbol), path_(dir / (symbol_ + ".day")),
+        tmp_(path_.string() + "." + std::to_string(::getpid()) + ".tmp") {
     header_.symbol.fill(' ');
     symbol.copy(header_.symbol.data(), header_.symbol.size());
-    // A file that an earlier run left behind can be a link, so it is replaced and never opened.
-    std::error_code ignored;
-    std::filesystem::remove(tmp_, ignored);
     file_.reset(std::fopen(tmp_.c_str(), "wbx"));
     ours_ = file_ != nullptr;
     ok_ = file_ && std::fwrite(&header_, sizeof header_, 1, file_.get()) == 1;
@@ -107,6 +107,7 @@ class Day {
   }
 
   const std::string& symbol() const { return symbol_; }
+  std::string_view stock() const { return {header_.symbol.data(), header_.symbol.size()}; }
   bool ok() const { return ok_; }
   u16 locate() const { return header_.locate; }
   void set_locate(u16 locate) { header_.locate = locate; }
@@ -155,13 +156,16 @@ int run(Bytes bytes, const std::filesystem::path& dir, std::string_view symbols)
   }
   if (days.empty()) return fail("no symbols");
 
-  std::vector<std::string> names(1 << 16);  // by locate
+  std::vector<std::string> stocks(1 << 16);  // by locate, 8 characters
   std::vector<Day*> by_locate(1 << 16);
   std::string_view why = "bad input";
   u64 frame = 0;
   auto reject = [&](std::string_view reason) { return why = reason, false; };
 
-  auto put = [&](Day& day, const Record& r) {
+  auto put = [&](Day& day, const auto& m, u64 at) {
+    Record r = record(m);
+    r.time = m.timestamp();
+    r.frame = at;
     // Consumers may hold these in 63-bit signed integers.
     if ((r.ref | r.aux | r.qty) >> 62 != 0) return reject("a number does not fit in 62 bits");
     return day.write(r) || reject("write failed");
@@ -169,30 +173,26 @@ int run(Bytes bytes, const std::filesystem::path& dir, std::string_view symbols)
   const Result r = scan(bytes, [&]<class M>(const M& m) {
     const u64 at = frame++;
     if constexpr (std::same_as<M, StockDirectory>) {
-      const std::string_view name = m.stock().substr(0, m.stock().find(' '));
-      std::string& owner = names[m.locate()];
-      if (m.locate() == 0 || name.empty()) return reject("a directory entry without a symbol or locate code");
-      if (!owner.empty() && owner != name) return reject("a locate code has two symbols");
-      owner = name;
+      std::string& owner = stocks[m.locate()];
+      if (m.locate() == 0 || m.stock().starts_with(' '))
+        return reject("a directory entry without a symbol or locate code");
+      if (!owner.empty() && owner != m.stock()) return reject("a locate code has two symbols");
+      owner = m.stock();
       for (Day& d : days) {
-        if (d.symbol() != name) continue;
+        if (d.stock() != m.stock()) continue;
         if (d.locate() != 0 && d.locate() != m.locate()) return reject("a symbol has two locate codes");
         d.set_locate(m.locate());
         by_locate[m.locate()] = &d;
       }
+    } else if constexpr (std::same_as<M, SystemEvent>) {
+      for (Day& d : days)  // it concerns every symbol
+        if (!put(d, m, at)) return false;
     } else if constexpr (requires { record(m); }) {
-      Day* const day = by_locate[m.locate()];
-      if (!day && !std::same_as<M, SystemEvent>)
-        return !names[m.locate()].empty() || reject("a message before the directory entry of its symbol");
-      Record out = record(m);
-      out.time = m.timestamp();
-      out.frame = at;
-      if constexpr (std::same_as<M, SystemEvent>) {  // it concerns every symbol
-        for (Day& d : days)
-          if (!put(d, out)) return false;
-      } else {
-        return put(*day, out);
-      }
+      const std::string& stock = stocks[m.locate()];
+      if (stock.empty()) return reject("a message before the directory entry of its symbol");
+      if constexpr (requires { m.stock(); })
+        if (m.stock() != stock) return reject("a message with the locate code of another symbol");
+      if (Day* const day = by_locate[m.locate()]) return put(*day, m, at);
     }
     return true;
   });

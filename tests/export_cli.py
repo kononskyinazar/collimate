@@ -3,7 +3,9 @@
 usage: export_cli.py EXPORT [GOLDEN]    GOLDEN: also write the good TINY.day there
 """
 import pathlib
+import resource
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -38,7 +40,7 @@ MESSAGES = [
     (LOCATE, b"C", struct.pack(">QIQcI", 14, 100, 901, b"N", 1000050), (14, 901, 100, 1000050, b"C", b"N")),
     (LOCATE, b"C", struct.pack(">QIQcI", 14, 50, 904, b"Y", 1000060), (14, 904, 50, 1000060, b"C", b"Y")),
     (LOCATE, b"X", struct.pack(">QI", 12, 30), (12, 0, 30, 0, b"X", b"\0")),
-    (LOCATE, b"U", struct.pack(">QQII", 14, 20, 80, 1000200), (14, 20, 80, 1000200, b"U", b"\0")),
+    (LOCATE, b"U", struct.pack(">QQII", 14, 2**40, 80, 1000200), (14, 2**40, 80, 1000200, b"U", b"\0")),
     (LOCATE, b"P", struct.pack(">QcI8sIQ", 0, b"B", 25, STOCK, 1000050, 902), (0, 902, 25, 1000050, b"P", b"B")),
     (LOCATE, b"P", struct.pack(">QcI8sIQ", 0, b"S", 26, STOCK, 1000040, 905), (0, 905, 26, 1000040, b"P", b"S")),
     (LOCATE, b"Q", struct.pack(">Q8sIQc", 2**33, STOCK, 1000000, 903, b"O"), (0, 903, 2**33, 1000000, b"Q", b"O")),
@@ -63,9 +65,13 @@ def main(export, golden=None):
         out = tmp / "out"
         out.mkdir()
 
-        def run(data, symbols):
+        def run(data, symbols, **options):
             (tmp / "feed").write_bytes(data)
-            return subprocess.run([export, tmp / "feed", out, symbols], stderr=subprocess.PIPE, text=True)
+            return subprocess.run([export, tmp / "feed", out, symbols], stderr=subprocess.PIPE, text=True, **options)
+
+        def small_files():  # a write past 500 bytes fails, as on a full disk
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (500, 500))
 
         def fails(data, symbols, message):
             r = run(data, symbols)
@@ -80,6 +86,9 @@ def main(export, golden=None):
         fails(feed + directory("TINY", 9), "TINY", "two locate codes" + end)
         fails(feed + directory("THIRD", LOCATE), "TINY", "two symbols" + end)
         fails(feed + directory("THIRD", 0), "TINY", "without a symbol or locate code" + end)
+        fails(feed + directory("TINY BAD", LOCATE), "TINY", "two symbols" + end)
+        wrong = struct.pack(">QcI8sI", 30, b"B", 1, b"OTHER   ", 1)
+        fails(feed + frame(b"A", LOCATE, 2**41, wrong), "TINY", "locate code of another symbol" + end)
         fails(feed + frame(b"D", 9, 2**41, bytes(8)), "TINY", "before the directory entry of its symbol" + end)
         fails(feed, "TINY,NONE", "missing from directory: NONE")
         fails(feed, "TINY,TINY", "given twice")
@@ -98,18 +107,21 @@ def main(export, golden=None):
         other = list(struct.iter_unpack("<QQQQQIccH", (out / "OTHER.day").read_bytes()[32:]))
         assert [x[6] for x in other] == [b"S", b"A", b"S"], other
 
-        # A later error leaves the good file alone, also when a link to it has the temporary name.
-        (out / "TINY.day.tmp").symlink_to(out / "TINY.day")
+        # An error in the input, in writing the second file, or in a rename leaves the good files alone.
+        good = {p.name: p.read_bytes() for p in out.iterdir()}
+        assert len(good["OTHER.day"]) < 500 < len(data)
         assert run(feed + b"\0", "TINY").returncode == 1
-        assert (out / "TINY.day").read_bytes() == data
+        order = b"B" + struct.pack(">I8s", 5, b"OTHER   ")
+        later = feed.replace(order, b"B" + struct.pack(">I8s", 6, b"OTHER   "))
+        assert later != feed
+        assert run(later, "OTHER,TINY", preexec_fn=small_files).returncode == 1
+        assert {p.name: p.read_bytes() for p in out.iterdir()} == good
+        (out / "TINY.day").unlink()
+        (out / "TINY.day").mkdir()
+        assert run(feed, "TINY").returncode == 1
+        assert sorted(p.name for p in out.iterdir()) == ["OTHER.day", "TINY.day"]
+        (out / "TINY.day").rmdir()
 
-        # OTHER cannot be written, so TINY is not replaced either.
-        (out / "TINY.day").write_bytes(b"old")
-        (out / "OTHER.day.tmp").mkdir()
-        (out / "OTHER.day.tmp" / "x").touch()
-        assert run(feed, "TINY,OTHER").returncode == 1
-        assert (out / "TINY.day").read_bytes() == b"old"
-        shutil.rmtree(out / "OTHER.day.tmp")
         assert run(feed, "TINY").returncode == 0
         if golden:
             shutil.copy(out / "TINY.day", golden)

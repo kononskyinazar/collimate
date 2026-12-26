@@ -6,7 +6,7 @@
 build/release/export data/01302019.NASDAQ_ITCH50 out AAPL,MSFT   # out/AAPL.day, out/MSFT.day
 ```
 
-A file is a 32-byte header and then records of 48 bytes, in the order of the raw file. All numbers are little-endian and unsigned. Unused fields are zero.
+A file is a 32-byte header and then records of 48 bytes, in the order of the raw file. So `frame` always increases. `time` should never decrease: `export` does not check it, and halfshadow rejects a file where it does. All numbers are little-endian and unsigned. Unused fields are zero.
 
 The files get their names one by one after all of them are complete. If a rename fails, the files before it stay.
 
