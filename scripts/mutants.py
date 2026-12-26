@@ -63,7 +63,7 @@ MUTANTS = [
     ("empty level stays in the ladder", BOOK, "      ladder(o.loc).erase(o.side, o.price);\n", "", DIFF, "top of book"),
     ("pool overruns its capacity", BOOK, "    } else if (used) {\n      out_of_capacity(what);\n", "", FAST, "aborts"),
     ("full pool aborts when it is not needed", BOOK, "} else if (used) {", "} else {", FAST, "aborts"),
-    ("peeked level is always taken", BOOK, "free_ = used ? next : free_;", "free_ = next;", DIFF, "walk: structure"),
+    ("peeked level is always taken", BOOK, "free_ = used ? next : head;", "free_ = next;", DIFF, "walk: structure"),
     # reference index
     ("backward shift is off by one", BOOK, "& mask_) < ((j - hole) & mask_)) continue;", "& mask_) <= ((j - hole) & mask_)) continue;", INDEX, "CHECK"),
     ("backward shift never happens", BOOK, "      t_[hole] = t_[j];\n      hole = j;\n", "", INDEX, "CHECK"),

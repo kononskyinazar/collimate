@@ -66,9 +66,9 @@ class Pool {
   u32 free_head() const noexcept { return free_; }
   // Takes the free head if used. Does not branch on used while a slot is free.
   void alloc_if(bool used, const char* what) noexcept {
-    if (free_) [[likely]] {
-      const u32 next = v_[free_].*Link;
-      free_ = used ? next : free_;
+    if (const u32 head = free_) [[likely]] {
+      const u32 next = v_[head].*Link;
+      free_ = used ? next : head;
     } else if (used) {
       out_of_capacity(what);
     }
