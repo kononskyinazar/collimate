@@ -35,6 +35,10 @@ class Mapping {
   Mapping(const Mapping&) = delete;
   Mapping& operator=(const Mapping&) = delete;
   wire::Bytes bytes() const noexcept { return {p_, n_}; }
+  // For one pass from start to end. The kernel then reads further ahead.
+  void sequential() const noexcept {
+    if (p_) (void)::madvise(const_cast<std::byte*>(p_), n_, MADV_SEQUENTIAL);
+  }
 
  private:
   [[noreturn]] static void fail(const char* path) {

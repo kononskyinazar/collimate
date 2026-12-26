@@ -1,13 +1,15 @@
 // export: one trading day of each symbol as a file of fixed-size records, for programs in other languages.
 //   export FILE DIR SYMBOLS     writes DIR/SYMBOL.day for each name in the comma list
-// docs/export-format.md defines the format. A file appears only after the whole input was read without an error.
+// docs/export-format.md defines the format. Files appear only after the whole input was read and every
+// file was written without an error.
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <concepts>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
+#include <list>
 #include <memory>
-#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -24,16 +26,6 @@ namespace {
 
 static_assert(std::endian::native == std::endian::little, "the format is little-endian");
 
-struct Header {
-  std::array<char, 8> magic{'H', 'S', 'H', 'A', 'D', 'O', 'W', '1'};
-  std::array<char, 8> symbol;  // padded with spaces
-  u64 records = 0;
-  u16 locate = 0;
-  u16 record_size;
-  u32 zero = 0;
-};
-static_assert(sizeof(Header) == 32);
-
 struct Record {
   u64 time = 0;   // nanoseconds since midnight
   u64 frame = 0;  // position of the message in the raw file, from 0
@@ -46,6 +38,16 @@ struct Record {
   u16 zero = 0;
 };
 static_assert(sizeof(Record) == 48);
+
+struct Header {
+  std::array<char, 8> magic{'H', 'S', 'H', 'A', 'D', 'O', 'W', '1'};
+  std::array<char, 8> symbol;  // padded with spaces
+  u64 records = 0;
+  u16 locate = 0;
+  u16 record_size = sizeof(Record);
+  u32 zero = 0;
+};
+static_assert(sizeof(Header) == 32);
 
 constexpr char letter(Side s) { return s == Side::Bid ? 'B' : 'S'; }
 
@@ -81,20 +83,24 @@ struct Close {
   void operator()(std::FILE* f) const { std::fclose(f); }
 };
 
-// One symbol's file. It is written as NAME.day.tmp and renamed by finish().
+// One symbol's file. It is written as SYMBOL.day.tmp until publish().
 class Day {
  public:
   Day(const std::filesystem::path& dir, std::string_view symbol)
-      : symbol_(symbol), path_(dir / (symbol_ + ".day")), tmp_(path_.string() + ".tmp"),
-        file_(std::fopen(tmp_.c_str(), "wb")) {
+      : symbol_(symbol), path_(dir / (symbol_ + ".day")), tmp_(path_.string() + ".tmp") {
     header_.symbol.fill(' ');
     symbol.copy(header_.symbol.data(), header_.symbol.size());
-    header_.record_size = sizeof(Record);
+    // A file that an earlier run left behind can be a link, so it is replaced and never opened.
+    std::error_code ignored;
+    std::filesystem::remove(tmp_, ignored);
+    file_.reset(std::fopen(tmp_.c_str(), "wbx"));
+    ours_ = file_ != nullptr;
     ok_ = file_ && std::fwrite(&header_, sizeof header_, 1, file_.get()) == 1;
   }
-  Day(Day&&) = default;
+  Day(const Day&) = delete;
+  Day& operator=(const Day&) = delete;
   ~Day() {
-    if (!file_) return;
+    if (!ours_) return;
     file_.reset();
     std::error_code ignored;
     std::filesystem::remove(tmp_, ignored);
@@ -111,14 +117,15 @@ class Day {
   }
 
   bool finish() {
-    std::FILE* const f = file_.get();
-    if (std::fseek(f, 0, SEEK_SET) != 0 || std::fwrite(&header_, sizeof header_, 1, f) != 1) return false;
-    if (std::fflush(f) != 0) return false;
+    std::FILE* const f = file_.release();
+    const bool written = std::fseek(f, 0, SEEK_SET) == 0 && std::fwrite(&header_, sizeof header_, 1, f) == 1;
+    return std::fclose(f) == 0 && written;
+  }
+  bool publish() {
     std::error_code error;
     std::filesystem::rename(tmp_, path_, error);
-    if (error) return false;
-    file_.reset();
-    return true;
+    if (!error) ours_ = false;
+    return !error;
   }
 
  private:
@@ -127,6 +134,7 @@ class Day {
   std::unique_ptr<std::FILE, Close> file_;
   Header header_;
   bool ok_ = false;
+  bool ours_ = false;  // tmp_ is this run's file
 };
 
 int fail(std::string_view what, std::string_view name = "") {
@@ -135,16 +143,19 @@ int fail(std::string_view what, std::string_view name = "") {
 }
 
 int run(Bytes bytes, const std::filesystem::path& dir, std::string_view symbols) {
-  std::vector<Day> days;
+  std::list<Day> days;
   for (const auto part : std::views::split(symbols, ',')) {
     const std::string_view name(part.begin(), part.end());
-    if (name.empty() || name.size() > 8 || name.contains('/')) return fail("bad symbol: ", name);
+    // Lower case never occurs, and TINY.day and tiny.day can be the same file.
+    const bool odd = std::ranges::any_of(name, [](char c) { return c == '/' || (c >= 'a' && c <= 'z'); });
+    if (name.empty() || name.size() > 8 || odd) return fail("bad symbol: ", name);
     for (const Day& d : days)
       if (d.symbol() == name) return fail("symbol given twice: ", name);
     if (!days.emplace_back(dir, name).ok()) return fail("cannot write the file of ", name);
   }
   if (days.empty()) return fail("no symbols");
 
+  std::vector<std::string> names(1 << 16);  // by locate
   std::vector<Day*> by_locate(1 << 16);
   std::string_view why = "bad input";
   u64 frame = 0;
@@ -159,6 +170,10 @@ int run(Bytes bytes, const std::filesystem::path& dir, std::string_view symbols)
     const u64 at = frame++;
     if constexpr (std::same_as<M, StockDirectory>) {
       const std::string_view name = m.stock().substr(0, m.stock().find(' '));
+      std::string& owner = names[m.locate()];
+      if (m.locate() == 0 || name.empty()) return reject("a directory entry without a symbol or locate code");
+      if (!owner.empty() && owner != name) return reject("a locate code has two symbols");
+      owner = name;
       for (Day& d : days) {
         if (d.symbol() != name) continue;
         if (d.locate() != 0 && d.locate() != m.locate()) return reject("a symbol has two locate codes");
@@ -167,7 +182,8 @@ int run(Bytes bytes, const std::filesystem::path& dir, std::string_view symbols)
       }
     } else if constexpr (requires { record(m); }) {
       Day* const day = by_locate[m.locate()];
-      if (!day && !std::same_as<M, SystemEvent>) return true;
+      if (!day && !std::same_as<M, SystemEvent>)
+        return !names[m.locate()].empty() || reject("a message before the directory entry of its symbol");
       Record out = record(m);
       out.time = m.timestamp();
       out.frame = at;
@@ -189,6 +205,8 @@ int run(Bytes bytes, const std::filesystem::path& dir, std::string_view symbols)
     if (d.locate() == 0) return fail("symbol missing from directory: ", d.symbol());
   for (Day& d : days)
     if (!d.finish()) return fail("cannot write the file of ", d.symbol());
+  for (Day& d : days)
+    if (!d.publish()) return fail("cannot rename the file of ", d.symbol());
   return 0;
 }
 
@@ -200,5 +218,6 @@ int main(int argc, char** argv) {
     return 2;
   }
   const Mapping map(argv[1]);
+  map.sequential();
   return run(map.bytes(), argv[2], argv[3]);
 }

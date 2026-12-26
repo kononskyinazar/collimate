@@ -52,7 +52,8 @@ struct Messages {
     }
 };
 
-void snapshot(const itch::BookManager<>& mgr, const std::set<std::string>& symbols, U64 frame) {
+void snapshot(const itch::BookManager<>& mgr, const std::set<std::string>& symbols, U64 frame, U64 cut) {
+    std::printf("T\t%llu\t%llu\n", frame, cut);
     std::vector<std::pair<U64, U64>> orders;
     for (std::size_t loc = 0; loc < mgr.book_count(); ++loc) {
         const std::string name{mgr.symbol(std::uint16_t(loc)).view()};
@@ -112,7 +113,7 @@ int main(int argc, char** argv) {
         if (len < 11 || len > bytes.size() - pos - 2) return 1;
         const auto frame = bytes.subspan(pos, 2 + len);
         if (mode == "book") {
-            for (; cut < cuts.size() && itch::wire::u48(&bytes[pos + 7]) >= cuts[cut]; ++cut) snapshot(mgr, symbols, rows.frame);
+            for (; cut < cuts.size() && itch::wire::u48(&bytes[pos + 7]) >= cuts[cut]; ++cut) snapshot(mgr, symbols, rows.frame, cuts[cut]);
             if (cut == cuts.size()) return 0;
             itch::parse(frame, mgr);
         } else {

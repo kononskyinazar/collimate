@@ -12,7 +12,7 @@
 | `groovg/itch-book` | v3 book of AAPL, SPY, QQQ and TSLA, every 5 minutes from 04:00 to 20:00 | 6,214,878 equal | 4,726,551 equal |
 | `groovg/itch-book` | v3 book of all symbols, every 5 minutes from 09:30 to 10:00 | 13,910,759 equal | 15,112,933 equal |
 
-Only nonempty symbols emit rows. A book snapshot lists each price level (quantity and order count), its orders (reference and quantity) and the totals per symbol. The adapter sorts the orders of a level by reference, so queue rank is not compared.
+A book snapshot starts with its time. Only nonempty symbols emit more rows. They list each price level (quantity and order count), its orders (reference and quantity) and the totals per symbol. The adapter sorts the orders of a level by reference, so queue rank is not compared.
 
 ## W1 capability test
 
