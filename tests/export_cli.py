@@ -93,7 +93,9 @@ def main(export, golden=None):
         fails(feed, "TINY,NONE", "missing from directory: NONE")
         fails(feed, "TINY,TINY", "given twice")
         fails(feed, "../TINY", "bad symbol")
-        fails(feed, "TINY,tiny", "bad symbol")
+        for odd in ["tiny", "TINY ", " TINY", "TI NY", "TINY\t", "TINY\x7f", "TINY\xe9"]:
+            fails(feed, f"TINY,{odd}", "bad symbol")
+            fails(feed, f"{odd},TINY", "bad symbol")
         fails(feed, "", "no symbols")
         fails(feed, "TINY,", "bad symbol")
 

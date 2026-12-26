@@ -147,8 +147,9 @@ int run(Bytes bytes, const std::filesystem::path& dir, std::string_view symbols)
   std::list<Day> days;
   for (const auto part : std::views::split(symbols, ',')) {
     const std::string_view name(part.begin(), part.end());
-    // Lower case never occurs, and TINY.day and tiny.day can be the same file.
-    const bool odd = std::ranges::any_of(name, [](char c) { return c == '/' || (c >= 'a' && c <= 'z'); });
+    // TINY.day and tiny.day can be the same file, and "TINY " is TINY in the raw file. Neither occurs.
+    const bool odd = std::ranges::any_of(
+        name, [](char c) { return c < '!' || c > '~' || c == '/' || (c >= 'a' && c <= 'z'); });
     if (name.empty() || name.size() > 8 || odd) return fail("bad symbol: ", name);
     for (const Day& d : days)
       if (d.symbol() == name) return fail("symbol given twice: ", name);
