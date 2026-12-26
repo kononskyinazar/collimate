@@ -1,4 +1,4 @@
-# scripts/experiments.py on the first 1,199,999,970 bytes of 01302019, Apple M5, 2026-12-26, code f1c49f6, on mains power
+# scripts/experiments.py on the first 1,199,999,970 bytes of 01302019, Apple M5, 2026-12-26, code 0c5b707, on mains power
 # 3 rounds of 3 trials. Each cell is the median, minimum or maximum of the 3 process medians.
 variant	ns_per_frame	min	max	shipped	min	max
 W=64	14.27	14.22	14.32	11.07	11.05	11.40

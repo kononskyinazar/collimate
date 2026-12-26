@@ -169,7 +169,7 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 - **Protocol:** verify input identity; preflight memory (mapping + arenas + slack + OS); fault in and touch everything; one untimed identical replay, verified; reset to identical logical state keeping pages resident; 5 accepted repetitions (≤10 attempts), each shown with median and range, no outlier deletion. Reject a trial on: nonzero Δmajor faults / Δpageins / Δdisk bytes read; any intercepted allocation (v2+); invalid timer; replay not completed; frame/update counts not exactly the frozen interval's (checked in release, assertions off); output mismatch; B1 sums ≠ the interval's reference totals. Log rejections. Cuts are frozen before timing; any preceding prefix is replayed untimed before each trial. Denominators: B1/B3/B4 per raw frame, B2 per update. Report minor faults, peak RSS, page-ins/compression.
 - **Mac tails:** exclusive end offsets of 64-frame batches built before timing; successive `mach_absolute_time` stamps at batch ends after an initial baseline (short remainder processed outside the histogram); report ns per 64 (p50/p99/p99.9/max) — labeled batch tails, never per-message. x86 (optional): serialized rdtsc pairs per message, empty-pair cost reported.
 - **Counters per headline row:** cycles/msg, instructions/msg, IPC, branch-misses/msg, L1D refills/msg (exact event names), plus allocs (0), peak RSS, bytes/live order, recenters, dataset hash, flags. x86 adds LLC/dTLB misses and MLP (`L1D_PEND_MISS`).
-- **Results.** Apple M5, Darwin 25.6, Apple Clang 21 `-O3`, on mains power, Low Power Mode off, code f1c49f6. The first 4,499,999,989 bytes (147,387,197 frames) of 01302019, 5 accepted trials after a warm-up. Every trial ended with v0's digest. The only rejected trials are three of the first v4 run, which read from disk. v0 to v4 are B3 (`docs/bench/m5.txt`), v5 is B4 (`docs/bench/m5-v5.txt`).
+- **Results.** Apple M5, Darwin 25.6, Apple Clang 21 `-O3`, on mains power, Low Power Mode off, code 0c5b707. The first 4,499,999,989 bytes (147,387,197 frames) of 01302019, 5 accepted trials after a warm-up. Every trial ended with v0's digest. The only rejected trials are three of the first v4 run, which read from disk. v0 to v4 are B3 (`docs/bench/m5.txt`), v5 is B4 (`docs/bench/m5-v5.txt`).
 
   | Book | Threads | ns/frame, median (range) | Million frames/s | Allocates |
   |---|---|---|---|---|
@@ -201,7 +201,7 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
   - **Limit.** With workers that only count frames, 3 workers take 1.72 ns on the small window, against 3.02 with the books. So with free books the router would cap v5 at about 580 million frames/s.
   - **Memory.** Peak is 5.55 GB with 3 workers against 5.07 GB for v4. Both include the 4.5 GB file window.
   - **Heat.** v5 slows down when it runs without a pause, so each row follows a minute of rest.
-- **The speed work after W5.** PR #5 took 17.1 ns for v4 and, with 3 workers, 6.7 for v5. A first round (groups of four frames, larger or shifted reference rings, partitions that any worker can take) gave v4 12.4 and v5 4.70 with 3 workers. The second round aimed at 4 threads. Its steps on the headline window, each a development run of 3 rounds, except the first row:
+- **The speed work after W5.** The version of week 5 took 17.1 ns for v4 and, with 3 workers, 6.7 for v5. A first round (groups of four frames, larger or shifted reference rings, partitions that any worker can take) gave v4 12.4 and v5 4.70 with 3 workers. The second round aimed at 4 threads. Its steps on the headline window, each a development run of 3 rounds, except the first row:
 
   | v5, 3 workers | ns/frame |
   |---|---|
@@ -227,7 +227,7 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 
   - **v2b→v3** comes with 36 fewer instructions, 1.5 fewer branch misses and 0.7 fewer load misses per frame. The first prediction in §5.4 assumed that the ladder hardly mattered.
   - **v3→v4** adds 31 instructions and takes 32 fewer cycles, with 1.1 fewer branch misses and 0.9 fewer load misses. The counters do not say how much each saves.
-  - **Groups of four.** v4 has fewer branch misses than decoding alone (0.56 against 1.19), because the decoder takes one jump per frame. Before the groups v4 had 2.12 (code 55c76fd). Other changes since then removed branches too.
+  - **Groups of four.** v4 has fewer branch misses than decoding alone (0.56 against 1.19), because the decoder takes one jump per frame. Before the groups v4 had 2.12 (code 457e157). Other changes since then removed branches too.
   - **Distance:** from d=1 to d=8 load misses barely move (0.90 to 0.87) but cycles fall from 63 to 51 on the small window. That fits hints that start too late at d=1, but the counters do not show it directly.
 
   **Conventions.** B3 and B4 check frames, the final digest and the live orders, not a separate update count. The median of an even number of trials is the upper middle one. `bench` checks disk reads with page-ins and bytes read on macOS, and with major faults everywhere.

@@ -16,7 +16,7 @@ Only nonempty symbols emit rows. A book snapshot lists each price level (quantit
 
 ## W1 capability test
 
-This part records what two third-party ITCH tools can and cannot produce at pinned commits. Its scratch scripts were in `docs/external-tools-spike/` at commit `4b257a7`. `scripts/crosscheck.py` replaces them.
+This part records what two third-party ITCH tools can and cannot produce at pinned commits. Its scratch scripts were in `docs/external-tools-spike/` at commit `1538fb7`. `scripts/crosscheck.py` replaces them.
 
 ### Verdict
 
