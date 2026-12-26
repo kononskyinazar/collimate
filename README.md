@@ -1,6 +1,8 @@
 # collimate
 
-A NASDAQ order book in C++23 that keeps every order in its exact queue position. It reads a raw TotalView-ITCH 5.0 file and rebuilds the full depth of every symbol.
+An order book is the exchange's list of everyone waiting to buy or sell a stock, and in what order. This program rebuilds that list from NASDAQ's raw data, for people who test trading ideas or study how prices form and need to know exactly who was next in line.
+
+It is a NASDAQ order book in C++23 that keeps every order in its exact queue position. It reads a raw TotalView-ITCH 5.0 file and rebuilds the full depth of every symbol.
 
 On an Apple M5 it takes **2.81 ns per message with 4 threads** (355 million messages per second), or **10.8 ns on one core**. It was checked against a simple reference book on two full trading days, 637 million messages, with no difference.
 
