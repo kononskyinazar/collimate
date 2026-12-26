@@ -10,7 +10,7 @@ Every number names its boundary, hardware, dataset hash, build, and counters. Pr
 
 ## 2. Non-goals (hard scope fence)
 
-Networking, DPDK/kernel bypass, FIX/OUCH, matching engine, UI, FPGA, Python bindings, multi-day analytics, export schema (deferred until Project 2A/2B is chosen), stats-fitted synthetic generator (deferred; CI uses the adversarial generator). Concurrency exists in exactly one place: the bounded `v5-sharded` rung (§5.6), built only after v4 is verified.
+Networking, DPDK/kernel bypass, FIX/OUCH, matching engine, UI, FPGA, Python bindings, multi-day analytics, stats-fitted synthetic generator (deferred; CI uses the adversarial generator). Concurrency exists in exactly one place: the bounded `v5-sharded` rung (§5.6), built only after v4 is verified.
 
 ## 3. Platforms
 
@@ -44,7 +44,7 @@ mmap (read-only) ─► scan(): one checked loop, one switch, one std::expected 
 - Framing: BE16 length (includes type byte) + payload. Reject zero length, truncation, unknown tag, known tag with wrong length; report frame ordinal, byte offset, declared length, tag. Errors are built on the cold exit only. Arbitrary input is memory-safe (fuzzed).
 - **No raw byte ever becomes an index.** The decoder maps side `B`/`S` → `Side::Bid`/`Side::Ask` and printable `Y`/`N` → `bool`, and rejects every other byte as a framing error (§5.3). Error reports include length/tag only when present.
 - Book-relevant projection: A, F, E, C, X, D, U → handler calls. P, Q, I, B, R, S, H, h, L, N, … are decoded, counted, and handed to the audit consumer; they never mutate the displayed book. The benchmark workload is named **displayed-book E2E** (control state skipped, all frames still validated).
-- Book-only boundary input: 32 B host-endian `Event` {ref, aux, qty, px, loc, tag, flag, pad} for a fixed window (50M updates ≈ 1.6 GB). Private format, never the export schema; the B2 events come from the validating decoder in the same process, so `apply` checks the tag and trusts the flag.
+- Book-only boundary input: 32 B host-endian `Event` {ref, aux, qty, px, loc, tag, flag, pad} for a fixed window (50M updates ≈ 1.6 GB). Private format; `docs/export-format.md` defines the one for other programs; the B2 events come from the validating decoder in the same process, so `apply` checks the tag and trusts the flag.
 
 ### 5.2 Book core (all rungs)
 

@@ -67,6 +67,7 @@ if(NOT COLLIMATE_SANITIZE AND NOT COLLIMATE_TSAN)  # bench counts allocations, l
 endif()
 add_test(NAME stats_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/stats_cli.sh $<TARGET_FILE:stats>)
 add_test(NAME replay_cli COMMAND sh ${PROJECT_SOURCE_DIR}/tests/replay_cli.sh $<TARGET_FILE:replay>)
+add_test(NAME export_cli COMMAND python3 ${PROJECT_SOURCE_DIR}/tests/export_cli.py $<TARGET_FILE:export>)
 
 if(COLLIMATE_FUZZ)
   file(GLOB COLLIMATE_FUZZERS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/fuzz/*.cpp)
