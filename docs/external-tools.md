@@ -9,10 +9,10 @@
 | `bbalouki/itch` | every field after the header, one generated frame of each of the 23 types | 23 equal | 23 equal |
 | `bbalouki/itch` | the same fields, whole day | 368,366,634 equal | 268,744,780 equal |
 | `groovg/itch-book` | every field after the header of A, F, E, C, X, D and U, whole day | 363,118,215 equal | 263,241,937 equal |
-| `groovg/itch-book` | v3 book of AAPL, SPY, QQQ and TSLA, every 5 minutes from 04:00 to 20:00 | 6,214,878 equal | 4,726,551 equal |
-| `groovg/itch-book` | v3 book of all symbols, every 5 minutes from 09:30 to 10:00 | 13,910,759 equal | 15,112,933 equal |
+| `groovg/itch-book` | v3 book of AAPL, SPY, QQQ and TSLA, every 5 minutes from 04:00 to 20:00 | 6,215,071 equal | 4,726,744 equal |
+| `groovg/itch-book` | v3 book of all symbols, every 5 minutes from 09:30 to 10:00 | 13,910,766 equal | 15,112,940 equal |
 
-Only nonempty symbols emit rows. A book snapshot lists each price level (quantity and order count), its orders (reference and quantity) and the totals per symbol. The adapter sorts the orders of a level by reference, so queue rank is not compared.
+A book snapshot starts with its time. Only nonempty symbols emit more rows. They list each price level (quantity and order count), its orders (reference and quantity) and the totals per symbol. The adapter sorts the orders of a level by reference, so queue rank is not compared.
 
 ## W1 capability test
 

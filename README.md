@@ -80,6 +80,7 @@ build/release/bench b3 --book=v4 --bytes=4499999989 data/01302019.NASDAQ_ITCH50
 | `include/collimate/fast_book.hpp`, `lookahead.hpp` | v1 to v4 |
 | `include/collimate/tick_book.hpp`, `sharded.hpp` | v5 |
 | `include/collimate/verify.hpp`, `verify_sharded.hpp` | the comparisons with v0 |
+| `apps/export.cpp`, `docs/export-format.md` | one symbol's day as fixed-size records, for other programs |
 | `SPEC.md` | the design, the reasons behind it, and the evidence |
 
 ## Limits

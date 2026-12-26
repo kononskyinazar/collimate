@@ -138,8 +138,9 @@ int dump_book(Bytes bytes, const std::vector<u64>& cuts, const std::vector<std::
   u64 frame = 0;
   std::size_t cut = 0;
 
-  // L: price level. R: its orders, by ascending reference. Z: levels and orders of one symbol.
-  auto snapshot = [&] {
+  // T: the cut, also for an empty book. L: price level. R: its orders, by ascending reference. Z: levels and orders of one symbol.
+  auto snapshot = [&](u64 time) {
+    out.row('T', frame, time);
     std::vector<OrderRow> level;
     u64 levels = 0, orders = 0;
     auto end_level = [&] {
@@ -182,7 +183,7 @@ int dump_book(Bytes bytes, const std::vector<u64>& cuts, const std::vector<std::
   };
   auto apply = book_consumer(book, rest);
   const Result r = scan(bytes, [&](const auto& m) {
-    for (; cut < cuts.size() && m.timestamp() >= cuts[cut]; ++cut) snapshot();
+    for (; cut < cuts.size() && m.timestamp() >= cuts[cut]; ++cut) snapshot(cuts[cut]);
     if (cut == cuts.size()) return false;
     ++frame;
     return apply(m);
@@ -203,6 +204,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   const Mapping map(argv[2]);
+  map.sequential();
   if (mode == "messages") return dump_messages(map.bytes(), argv[3], std::strtoull(argv[4], nullptr, 10));
   std::vector<u64> cuts;
   for (const std::string_view c : split(argv[3])) cuts.push_back(std::strtoull(std::string(c).c_str(), nullptr, 10));
