@@ -63,16 +63,16 @@ int main() {
     stress(ShardRefIndex(kLive, 12), 5, low_mask);
   }
 
-  // Closed XOR group: 8 colliding refs fit in the group, a 9th spills, and a neighbour
-  // home displacing an evicted entry keeps every live ref reachable.
+  // Eight references with one home slot fill its group and the ninth goes to the spill. Then one
+  // whose home slot was taken moves an order again. All must stay reachable.
   {
     std::vector<Order> gpool(12);
     RingRefIndex g(12, 6);
     for (u32 i = 1; i <= 9; ++i) {
-      gpool[i].ref = u64(i) * 64;  // all map to slot 0
+      gpool[i].ref = u64(i) * 64;  // home slot 0
       CHECK(g.insert(gpool[i].ref, i, gpool.data()));
     }
-    gpool[10].ref = 1;  // home slot 1, displaces whoever sits in 0 ^ 1
+    gpool[10].ref = 1;  // home slot 1
     CHECK(g.insert(gpool[10].ref, 10, gpool.data()));
     CHECK_EQ(g.count(), 10u);
     for (u32 i = 1; i <= 10; ++i) CHECK_EQ(g.find(gpool[i].ref, gpool.data()), i);

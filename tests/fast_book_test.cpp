@@ -93,7 +93,7 @@ int main() {
   CHECK(!pool.partitioned({false, false, false, false}));  // slot 1 is neither
   CHECK(!pool.partitioned({false, true, false, true}));    // slot 3 is live and was never given out
 
-  // A new or cleared pool gives out every slot once, in order. Then it is full, and only an alloc that takes a slot aborts.
+  // A cleared pool gives out every slot once, in order. Then only an alloc that takes a slot aborts.
   for (int round = 0; round < 2; ++round) {
     pool.clear();
     CHECK(pool.partitioned({false, false, false, false}));
@@ -130,26 +130,26 @@ int main() {
   CHECK(!v3_aborts(4, {100'000, 99'900, 99'800, 900'000}));
   CHECK(v3_aborts(3, {100'000, 99'900, 99'800, 900'000}));
 
-  // The rare paths in one short trace: spill, non-tail insert, an overflow level emptied by a replace, full and partial fills.
+  // The rare paths in one short trace.
   {
-    V3Book<DigestSink, 64> book({16, 16, 4, 16}, RingRefIndex(16, 4));  // 16-slot ring forces collisions
+    V3Book<DigestSink, 64> book({16, 16, 4, 16}, RingRefIndex(16, 4));  // 16 slots, so references collide
     V0Book<DigestSink> v0(4);
     auto step = [&](const Event& e) { CHECK(apply(v0, e) && apply(book, e) && book.consistent()); };
     step({1, 0, 5, 10'000, 1, 'A', kBid});
     step({1, 0, 0, 0, 1, 'D', 0});
-    // Non-tail insert (ref 20 then ref 10 at the same price).
+    // Reference 10 comes late and goes before 20.
     step({20, 0, 5, 10'000, 1, 'A', kBid});
     step({10, 0, 7, 10'000, 1, 'A', kBid});
-    // Ring collision (refs 10 and 26 share slot 10 in a 16-slot ring) -> spill insert, spill reduce, spill del.
+    // 26 takes the ring slot of 10, which moves. Then 10 is filled in part and in full.
     step({26, 0, 3, 10'100, 1, 'A', kBid});
-    step({10, 1, 2, 0, 1, 'E', 0});          // partial fill from spill
-    step({10, 2, 5, 10'000, 1, 'C', 1});     // full fill from spill
-    // Sub-penny overflow add, then replace emptying the overflow level , then spill replace.
-    step({42, 0, 4, 10'050, 1, 'A', kBid});  // collides with 26 (slot 10), sits in overflow
-    step({42, 50, 6, 10'200, 1, 'U', 0});    // ring hit, empties overflow level, places in window
-    step({26, 60, 8, 10'250, 1, 'U', 0});    // spill hit replace into overflow
-    step({60, 0, 0, 0, 1, 'D', 0});          // ring hit del emptying overflow level
-    step({50, 3, 6, 0, 1, 'E', 0});          // full fill from ring
+    step({10, 1, 2, 0, 1, 'E', 0});
+    step({10, 2, 5, 10'000, 1, 'C', 1});
+    // 10'050 and 10'250 are sub-penny prices, so they go to the overflow. 42 takes the slot of 26.
+    step({42, 0, 4, 10'050, 1, 'A', kBid});
+    step({42, 50, 6, 10'200, 1, 'U', 0});    // empties an overflow level
+    step({26, 60, 8, 10'250, 1, 'U', 0});
+    step({60, 0, 0, 0, 1, 'D', 0});
+    step({50, 3, 6, 0, 1, 'E', 0});
     CHECK_EQ(book.sink().value(), v0.sink().value());
     CHECK_EQ(walk_digest(book), walk_digest(v0));
   }

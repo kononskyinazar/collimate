@@ -280,8 +280,8 @@ tests/ bench/ fuzz/ scripts/ (fetch.sh, mutants.py, crosscheck.py, ladder.sh, ex
 | v2 | Matched | Matched | Zero intercepted calls | — |
 | v2b | Matched | Matched | Zero intercepted calls | — |
 | v3 | Matched at W=1024 | Matched at W=1024 | Zero intercepted calls at W=64 | Both days, §6.8 |
-| v4 | Matched at d=8 | Matched at d=8 | Zero intercepted calls in every `bench` trial | Not run (v3's book) |
-| v5 | Matched with 9 workers, at cuts (§5.6) | Matched with 9 workers, at cuts (§5.6) | Zero intercepted calls in every `bench` trial | Not run |
+| v4 | Matched at d=20 | Matched at d=20 | Zero intercepted calls in every `bench` trial | Not run (v3's book) |
+| v5 | Matched with 3 workers, at cuts (§5.6) | Matched with 3 and 9 workers, at cuts (§5.6) | Zero intercepted calls in every `bench` trial | Not run |
 
 ### Milestones
 

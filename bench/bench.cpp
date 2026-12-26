@@ -215,7 +215,10 @@ struct Bench {
       std::printf("\n");
       std::fflush(stdout);
       // Not a bad measurement but a bug, so another trial must not hide it.
-      if (!trial.correct) return std::printf("summary\tFAILED\twrong result\n"), 1;
+      if (!trial.correct) {
+        std::printf("summary\tFAILED\twrong result\n");
+        return 1;
+      }
       if (rejected) continue;
       picos.push_back(ns * 1000 / units);
       for (std::size_t i = 1; i < stamps.size(); ++i) batch_ticks.push_back(u32(stamps[i] - stamps[i - 1]));
@@ -273,7 +276,7 @@ struct Bench {
           return n;
         }
         if (ahead) {
-          if (!opt.tails && d == kDistance) return scan_ahead(window, book, consume).value_or(0);  // a constant distance is faster
+          if (!opt.tails && d == kDistance) return scan_ahead(window, book, consume).value_or(0);  // as v5 calls it
           if (!opt.tails) return scan_ahead(window, book, consume, d).value_or(0);
           u64 frame = 0;
           stamps[0] = ticks();

@@ -90,9 +90,6 @@ class FarLevels {
 template <u32 W>
   requires(std::has_single_bit(W) && W >= 64 && W <= 4096)
 struct TickSide {
-  static constexpr u32 kTick = 100;           // one cent in Price(4)
-  static constexpr u32 kInv25 = 0xC28F5C29u;  // 25 * kInv25 == 1 (mod 2^32)
-  static constexpr u32 kMaxTick = ~u32{0} / kTick;
   // Tick keys are at most kMaxTick away from 0 or 2^32. So no window ever covers kNoTick, and the
   // first window covers no key.
   static constexpr u32 kNoTick = u32{1} << 31, kNoWindow = u32{1} << 30;
@@ -103,9 +100,9 @@ struct TickSide {
   std::array<Queue, W> near{};
   FarLevels far;
 
-  // Exact whole-cent tick via the mod-2^32 inverse of 25. Any other price gives kNoTick.
+  // kNoTick for a price that is not a whole number of cents.
   static u32 tick_key(Side s, u32 px) noexcept {
-    const u32 tick = std::rotr(px, 2) * kInv25;
+    const u32 tick = tick_of(px);
     return tick <= kMaxTick ? key_of(s, tick) : kNoTick;
   }
   bool covers(u32 key) const noexcept { return key - anchor < W; }

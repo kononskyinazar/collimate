@@ -27,6 +27,12 @@ namespace collimate {
 // Smaller key = better price on both sides. Its own inverse.
 constexpr u32 key_of(Side s, u32 x) noexcept { return x ^ (u32(s) - 1u); }
 
+inline constexpr u32 kTick = 100;  // one cent in Price(4)
+inline constexpr u32 kMaxTick = ~u32{0} / kTick;
+// px / kTick without a division if px is a whole number of cents. Any other price gives more than
+// kMaxTick. The constant is the inverse of 25 mod 2^32.
+constexpr u32 tick_of(u32 px) noexcept { return std::rotr(px, 2) * 0xC28F5C29u; }
+
 struct alignas(32) Order {
   u64 ref;
   u32 qty;
@@ -58,14 +64,14 @@ class Pool {
 
   // The slot that the next alloc returns, or 0 at full capacity.
   u32 free_head() const noexcept { return free_; }
-  [[gnu::always_inline]] void pop_free_if(u32 head, bool used) noexcept {
-    const u32 next = v_[head].*Link;
-    free_ = used ? next : head;
-  }
   // Takes the free head if used. Does not branch on used while a slot is free.
   void alloc_if(bool used, const char* what) noexcept {
-    if (free_) [[likely]] pop_free_if(free_, used);
-    else if (used) out_of_capacity(what);
+    if (free_) [[likely]] {
+      const u32 next = v_[free_].*Link;
+      free_ = used ? next : free_;
+    } else if (used) {
+      out_of_capacity(what);
+    }
   }
   u32 alloc(const char* what) noexcept {
     const u32 i = free_;
@@ -196,8 +202,8 @@ class FlatRefIndex {
 };
 
 // v2b. Direct-mapped by the low bits of the reference. An insert into an occupied slot moves
-// the older live order to an empty slot in the same 8-slot XOR group (one cache line), or to
-// the spill table if the group is full.
+// the older live order to an empty slot of the same aligned group of 8, or to the spill table
+// if the group is full.
 // The day's references come from several streams that each count up by 4, so neighbours of
 // one symbol are at least 4 apart. kShift = 2 packs them into fewer cache lines, which pays
 // in a shard, where most slots stay empty.
@@ -271,7 +277,7 @@ class BasicRingRefIndex {
   FlatRefIndex spill_;
 };
 using RingRefIndex = BasicRingRefIndex<0, 24>;
-using ShardRefIndex = BasicRingRefIndex<2, 22>;  // one per partition, so 4 times smaller
+using ShardRefIndex = BasicRingRefIndex<2, 22>;  // one per partition, so smaller
 
 // Price -> level index for both sides of one symbol, 0 = absent.
 template <class L>
@@ -448,10 +454,6 @@ class DenseLadder {
   u64 recenters() const noexcept { return u64(halves_[0].recenters) + halves_[1].recenters; }
 
  private:
-  static constexpr u32 kTick = 100;                // one cent in Price(4)
-  static constexpr u32 kInv25 = 0xC28F5C29u;       // 25 * kInv25 == 1 (mod 2^32)
-  static constexpr u32 kMaxTick = ~u32{0} / kTick;
-
   struct Half {
     u32 anchor = 0;  // tick key of slot 0
     u32 recenters = 0;
@@ -460,9 +462,9 @@ class DenseLadder {
     std::array<u32, W> slot{};  // level index, 0 = empty
     SortedSide overflow;
 
-    // Exact whole-cent tick via mod-2^32 inverse of 25; > kMaxTick means sub-penny.
+    // The window slot of px, or W or more if px belongs in the overflow.
     u32 slot_of(Side s, u32 px) const noexcept {
-      const u32 tick = std::rotr(px, 2) * kInv25;
+      const u32 tick = tick_of(px);
       return tick <= kMaxTick ? key_of(s, tick) - anchor : W;
     }
     u32 key_at(Side s, u32 r) const noexcept { return key_of(s, key_of(s, anchor + r) * kTick); }
@@ -554,7 +556,12 @@ template <RefIndex Refs, PriceLadder Ladder, Sink S = NullSink, class Locates = 
 class FastBook {
  public:
   FastBook(const Caps& c, Refs refs, S sink = {}, Locates mine = {})
-      : orders_(c.orders), levels_(c.levels), refs_(std::move(refs)), mine_(mine), ladders_(mine.count(c.locates)), sink_(std::move(sink)) {
+      : orders_(c.orders),
+        levels_(c.levels),
+        refs_(std::move(refs)),
+        mine_(mine),
+        ladders_(mine.count(c.locates)),
+        sink_(std::move(sink)) {
     for (Ladder& l : ladders_) l.reserve(c.levels_per_side);
   }
   explicit FastBook(const Caps& c, S sink = {}) requires std::constructible_from<Refs, u32>
