@@ -212,23 +212,23 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
   | The router reads four lengths at a time | 2.83 |
 
   The order pool that starts with every slot on its free list gave about 1% on the small window.
-- **Counters and what they show (W4).**
-  `docs/bench/m5-counters.txt`, run as root on the W4 code (55c76fd), same window, none rejected. Medians per frame. **That code is older than the speed work, so these counts do not explain the current v3 to v5 times.** Counts include kernel work. Refills and load misses are `ARM_L1D_CACHE_REFILL` and `ARM_L1D_CACHE_LMISS_RD`.
+- **Counters and what they show.**
+  `docs/bench/m5-counters.txt`, run as root on the code of the results above, same window, on battery, none rejected. Medians per frame, from the later run of v3 and v4. Counts include kernel work. Refills and load misses are `ARM_L1D_CACHE_REFILL` and `ARM_L1D_CACHE_LMISS_RD`. There are no counters for v5.
 
   | | ns | Cycles | Instructions | IPC | Branch misses | L1D refills | L1D load misses |
   |---|---|---|---|---|---|---|---|
-  | B1 decode | 4.5 | 19.4 | 45.6 | 2.35 | 1.18 | 0.01 | 0.01 |
-  | v0 | 212.6 | 920.2 | 1,234.5 | 1.34 | 7.93 | 12.98 | 12.18 |
-  | v1 | 99.4 | 430.6 | 649.9 | 1.51 | 4.08 | 6.50 | 5.90 |
-  | v2 | 41.4 | 179.3 | 196.2 | 1.09 | 4.25 | 3.97 | 3.54 |
-  | v2b | 31.8 | 137.7 | 177.5 | 1.29 | 3.27 | 3.36 | 2.98 |
-  | v3 | 22.6 | 97.8 | 148.3 | 1.52 | 2.47 | 2.50 | 2.04 |
-  | v4 | 18.1 | 78.4 | 185.7 | 2.37 | 2.12 | 1.71 | 1.29 |
+  | B1 decode | 4.4 | 19.5 | 45.6 | 2.34 | 1.19 | 0.01 | 0.01 |
+  | v0 | 211.2 | 930.4 | 1,233.4 | 1.33 | 7.96 | 12.99 | 12.20 |
+  | v1 | 97.5 | 430.0 | 646.1 | 1.50 | 3.78 | 6.28 | 5.70 |
+  | v2 | 38.8 | 168.6 | 193.5 | 1.15 | 4.04 | 3.72 | 3.28 |
+  | v2b | 29.8 | 130.0 | 173.6 | 1.34 | 3.14 | 3.12 | 2.73 |
+  | v3 | 18.6 | 80.7 | 137.3 | 1.70 | 1.68 | 2.51 | 2.00 |
+  | v4 | 11.2 | 48.4 | 167.9 | 3.47 | 0.56 | 1.52 | 1.07 |
 
-  - **v2b→v3** comes with 29 fewer instructions, 0.8 fewer branch misses and 0.9 fewer load misses per frame. The first prediction in §5.4 assumed that the ladder hardly mattered.
-  - **v3→v4** adds 37 instructions and takes 19 fewer cycles, with 0.7 fewer L1D load misses and 0.35 fewer branch misses. The counters do not say how much each saves.
-  - **Distance:** from d=1 to d=8 the miss count barely moves (1.12 to 1.11) but cycles fall from 100 to 85. That fits hints that start too late at d=1, but the counters do not show it directly.
-  - **What is left in v4:** 2.1 branch misses and 1.3 load misses per frame. B1, which is a different loop, has 1.2 branch misses.
+  - **v2b→v3** comes with 36 fewer instructions, 1.5 fewer branch misses and 0.7 fewer load misses per frame. The first prediction in §5.4 assumed that the ladder hardly mattered.
+  - **v3→v4** adds 31 instructions and takes 32 fewer cycles, with 1.1 fewer branch misses and 0.9 fewer load misses. The counters do not say how much each saves.
+  - **Groups of four.** v4 has fewer branch misses than decoding alone (0.56 against 1.19), because the decoder takes one jump per frame. Before the groups v4 had 2.12 (code 55c76fd). Other changes since then removed branches too.
+  - **Distance:** from d=1 to d=8 load misses barely move (0.90 to 0.87) but cycles fall from 63 to 51 on the small window. That fits hints that start too late at d=1, but the counters do not show it directly.
 
   **Conventions.** B3 and B4 check frames, the final digest and the live orders, not a separate update count. The median of an even number of trials is the upper middle one. `bench` checks disk reads with page-ins and bytes read on macOS, and with major faults everywhere.
   **Gaps.** `bench` does not report bytes per live order or memory compression. The full day does not fit in 16 GB with the books (A9), so the headline is this window. Full-day speed is not claimed.

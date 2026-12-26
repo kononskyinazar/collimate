@@ -65,21 +65,24 @@ These are in SPEC.md, written before the benchmarks ran.
 | One core reaches 6.5 to 8.5 ns | **Not reached.** 10.8 |
 | One router and 3 workers reach 2.4 to 3.2 ns | **Reached.** 2.81, but the first v5 took 6.7 |
 
-## CPU counters
+## Why each step is faster
 
-These were read on an earlier version (`55c76fd`), before the speed work, when v3 took 22.6 ns and v4 took 18.1. **They do not explain the current v3 to v5 times.** They show why the early steps worked. Values are per message.
+These are CPU counters for the same code and window, read as root in a separate run. Values are per message.
 
-| Book | ns then | Cycles | Instructions | Branch misses | L1 load misses |
+| Book | Cycles | Instructions | Instructions per cycle | Branch misses | L1 load misses |
 |---|---|---|---|---|---|
-| v0 | 212.6 | 920 | 1,235 | 7.9 | 12.2 |
-| v1 | 99.4 | 431 | 650 | 4.1 | 5.9 |
-| v2 | 41.4 | 179 | 196 | 4.3 | 3.5 |
-| v2b | 31.8 | 138 | 178 | 3.3 | 3.0 |
-| v3 | 22.6 | 98 | 148 | 2.5 | 2.0 |
-| v4 | 18.1 | 78 | 186 | 2.1 | 1.3 |
+| Decoding only | 19 | 46 | 2.3 | 1.19 | 0.01 |
+| v0 | 930 | 1,233 | 1.3 | 7.96 | 12.20 |
+| v1 | 430 | 646 | 1.5 | 3.78 | 5.70 |
+| v2 | 169 | 194 | 1.1 | 4.04 | 3.28 |
+| v2b | 130 | 174 | 1.3 | 3.14 | 2.73 |
+| v3 | 81 | 137 | 1.7 | 1.68 | 2.00 |
+| v4 | 48 | 168 | 3.5 | 0.56 | 1.07 |
 
-- **v2b to v3** needed 29 fewer instructions, and had 0.8 fewer branch misses and 0.9 fewer load misses.
-- **v3 to v4** ran 37 more instructions in 19 fewer cycles. Reading ahead costs instructions and saves waiting.
+- **v2b to v3.** An array finds a price level with 36 fewer instructions than a search, and with half the branch misses.
+- **v3 to v4.** v4 runs 31 more instructions in 32 fewer cycles. Reading ahead costs instructions and saves waiting for memory. Groups of four take one jump for four messages, so v4 mispredicts less often than decoding alone.
+
+The counters do not say how much of the time each change saved. There are none for v5.
 
 ## What did not work
 
@@ -106,7 +109,6 @@ The first design for v4 decoded messages into a ring and passed them through thr
 - One machine, one market day, one window of it. Full-day speed is not claimed, because the day and the books do not fit in 16 GB.
 - macOS does not let a program pick its cores or check which ones it got.
 - The M5 slows down when it gets hot. Every v5 row was timed after a minute of rest.
-- There are no counters for the current v4 and v5. Reading them needs root.
 - Nothing was timed on x86.
 
 ## Run it yourself
