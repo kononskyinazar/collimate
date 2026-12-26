@@ -50,7 +50,7 @@ mmap (read-only) ─► scan(): one checked loop, one switch, one std::expected 
 
 ### 5.2 Book core (all rungs)
 
-- **Order: 32 B, `alignas(32)`** — `u64 ref; u32 qty; u32 lvl; u32 prev, next; u16 loc; Side side; 5 B pad`. No price (it lives on the Level), no hot/cold split (nothing is cold).
+- **Order: 32 B, `alignas(32)`** — `u64 ref; u32 qty; u32 lvl; u32 prev, next; u32 price; u16 loc; Side side`. The price fills what would be padding, so a removal needs no load of the level to find it. No hot/cold split (nothing is cold).
 - **Level: 16 B** — `u32 head, tail, price, qty`. Every Order stores `lvl`, so E/C/X/D never touch the price structure unless a level empties.
 - **Pools:** `Pool<T, &T::link>` of `cap+1`, value-initialized (prefaulted at setup), slot 0 = zeroed sentinel (failed lookups stay in bounds; empty `top()` is branch-free), LIFO free list through an existing field (no unions, no casts).
 - One global order pool + one global ref index (refs are day-unique); per-`stock_locate` ladder.
@@ -76,10 +76,10 @@ Always-on checks that read only lines the handler already loads: side/printable 
 
 - **FlatRefIndex (v2):** linear probing, pow2, Fibonacci hash of low-32 ref bits, 8 B slots {tag, idx}, idx 0 = empty, load ≤ 0.5. Full-ref check reads `pool[idx].ref` (the line needed next anyway). **Backward-shift deletion** (Knuth Alg. R): no tombstones, so probe lengths depend only on the live set, never on 300M messages of history.
 - **RingRefIndex (v2b):** `u32 ring[2^k]` by `ref & mask` (k=24, 64 MB). An insert into an occupied slot moves the older live order to an empty slot of the same 32-byte block of 8 slots, or to a FlatRefIndex spill if the block is full. Occupied slot ⇔ live order (take clears it), so there are no flags. Correct for any ref distribution. The bet is locality (16–32 adjacent refs per line).
-- **DenseLadder<W> (v3):** per side: anchor, `u64 sum` + `bits[W/64]`, `u32 slot[W]` (level indices), sorted overflow vector (searched from the end for 4 entries, then by halves). Whole-cent ticks only (`px % 100 != 0` → overflow). `best() = min(window via ctz, overflow.back())`, so **correctness is independent of the anchor policy**. When an add goes to the overflow and the side's best is then a whole-cent overflow price, recenter; the new anchor puts that best at W/8. A recenter merges the window into the overflow in place and moves back what fits, so it moves (key, level index) pairs, needs no scratch memory and does not allocate. Count recenters and report them with tail figures. W is a power of two from 64 to 4096, stored inline. Neither day meets p99.9 at any supported W, so A8 falls back to 4096. **W = 1024 is the default.** It covers 99.50% (01302019) and 97.24% (12302019) of the A8 distances, which leave out sub-penny prices and empty sides, so this is not a window hit rate. Ladders for 10,000 locates take about 85 MB at 1024 and 339 MB at 4096, without the overflow, and both ran equally fast (below). The W5 sweep (§7) gives 18.7 ns at 1024 and 18.3 at 4096, which is 2% for four times the memory, so 1024 stays.
+- **DenseLadder<W> (v3):** per side: anchor, `u64 sum` + `bits[W/64]`, `u32 slot[W]` (level indices), sorted overflow vector (searched from the end for 4 entries, then by halves). Whole-cent ticks only (`px % 100 != 0` → overflow). `best() = min(window via ctz, overflow.back())`, so **correctness is independent of the anchor policy**. When an add goes to the overflow and the side's best is then a whole-cent overflow price, recenter; the new anchor puts that best at W/8. A recenter merges the window into the overflow in place and moves back what fits, so it moves (key, level index) pairs, needs no scratch memory and does not allocate. Count recenters and report them with tail figures. W is a power of two from 64 to 4096, stored inline. Neither day meets p99.9 at any supported W, so A8 falls back to 4096. **W = 1024 is the default.** It covers 99.50% (01302019) and 97.24% (12302019) of the A8 distances, which leave out sub-penny prices and empty sides, so this is not a window hit rate. Ladders for 10,000 locates take about 85 MB at 1024 and 339 MB at 4096, without the overflow, and both ran equally fast (below). The sweep in §7 gives 11.1 ns at 1024 and 10.9 at 2048 and 4096, so 1024 stays.
 - **Recorded prediction:** v2b→v3 is small or negative (E/C/X/D already bypass the ladder). v3→v4 is the large step.
 - **First look (W3, not a benchmark): the v2b→v3 prediction looks wrong.** First 40,000,000 frames of 01302019, `replay` unwarmed, Low Power Mode on, 5 interleaved runs each, median (range) in ns/frame: v2b 81 (81–82), v3 W=256 65 (64–66), W=1024 61 (60–62), W=4096 60 (60–61). All 20 runs ended with the same digest.
-- **Measured (§7):** v2b→v3 is 30.1 to 19.0 ns (−37%) and v3→v4 is 19.0 to 12.4 ns (−35%). The v3 prediction was wrong. v3 cuts 11.1 ns and v4 6.6, so v3 is the larger step.
+- **Measured (§7):** v2b→v3 is 28.9 to 17.8 ns (−38%) and v3→v4 is 17.8 to 10.8 ns (−39%). The v3 prediction was wrong. v3 cuts 11.1 ns and v4 7.0, so v3 is the larger step.
 
 ### 5.5 v4: read ahead, apply in groups
 
@@ -122,13 +122,14 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 - **Failure.** A router or worker failure sets a stop flag that ends every wait, and the run is rejected. It does not say which frame failed. v4 on the same bytes does.
 - **Limit.** A reference that is reused in another partition goes unseen. v0 checks for duplicates, and both days have none (A5).
 
-**Verification** (`verify_sharded.hpp`, `replay --book=v5`). v0 reads a piece of 5,000,000 frames first, then v5 replays it. Every message that a worker decodes is compared, in order, with a separate filter of the file for that partition, controls included, and the filter must end with nothing left. Then all workers have stopped, and each book must pass the structural walk and hold exactly v0's queues for its symbols. The shard digests must add up to v0's. `tests/sharded_test.cpp` does the same on generated traces with 1 to 16 workers and up to 32 partitions, and compares the verdict with v4 on cut and damaged input. CI runs it under TSan.
-**Result (9 workers, 18 partitions):** 0 mismatches on 01302019 (368,366,634 frames, 74 cuts) and 12302019 (268,744,780 frames, 54 cuts).
+**Verification** (`verify_sharded.hpp`, `replay --book=v5`). v0 reads a piece of 5,000,000 frames first, then v5 replays it. Every message that a worker decodes is compared, in order, with a separate filter of the file for that partition, controls included, and the filter must end with nothing left. Then all workers have stopped, and each book must pass the structural walk and hold exactly v0's queues for its symbols. The shard digests must add up to v0's. `tests/sharded_test.cpp` does the same on generated traces with 1 to 16 workers and up to 32 partitions, and compares the verdict with v4 on cut and damaged input. With one frame per chunk it also makes the router run out of chunks, help and hand partitions back all the time. CI runs it under TSan. `tests/tick_book_test.cpp` compares the partition book with v0 after every update.
+**Result (3 workers, 9 partitions):** 0 mismatches on 01302019 (368,366,634 frames, 74 cuts) and 12302019 (268,744,780 frames, 54 cuts). 9 workers with 18 partitions gave 0 mismatches on 01302019.
 
 ## 6. Verification
 
 1. **State digest** (DigestSink): `D = Σ qty_i · G(ref_i, price_i, locate_i, side_i) mod 2^64`, G = splitmix64 finalizer forced odd; each Delta does `D += (u64(new) − u64(old))·G` (wrapping u64, operands widened first). Inputs come from **book state** (resting level price, book-computed qty), never echoed from the message. A single changed quantity at fixed identity with faithful deltas is detected with certainty (odd G invertible mod 2^64); other errors probabilistically. No `priority_seq`.
 2. **Diff mode (`replay --book=diff`, v0 vs vN in lockstep):** after **every** message compare handler results, fills, quantity deltas, top-of-book of the touched locate, every touched level's (qty, head ref, tail ref) — U touches two levels; E/C/X/D/U take their level from v0's state *before* the message; an absent level compares as (0, 0, 0) — plus (prev ref, next ref) of every order whose links the message changed, and "not live" for every removed ref. The set of orders whose links changed is identified from v0's state before the message. With the neighbour-link check, every planted queue-order and link mutant, and the index-leak mutant, was caught at its first-effect message with walks disabled. An index entry dropped without a book-state change (ring eviction) surfaces at the next use of that ref (6 messages later in council r2) and is caught at once by the hash/ring stress test (§6.6). While an order with reference 0 is live, every step also runs the full walk, because the link check reads 0 as no neighbour. The first mismatch therefore has an exact frame ordinal; the dump is that locate's live orders before its last 32 updates, then those updates, and it becomes a scenario test. It cannot rebuild a failure that needs another locate's orders, such as a ring collision. A mismatch that only a full walk finds has no dump, because the latest update need not have caused it.
+   **After the four-thread work (§7):** repeated for v1 to v4, 0 mismatches on both days.
    **W5 result:** repeated for v1 to v4 after the unlink change (§7), again with 0 mismatches on both days.
    **W4 result:** the same comparison with v4 (d=8) added also gave 0 mismatches on both days, with the same frame and walk counts.
    **W3 result:** v1, v2, v2b and v3 (W=1024) matched v0 after every message, with 0 mismatches, on 01302019 (368,366,634 frames, 74 full walks) and 12302019 (268,744,780 frames, 54 full walks).
@@ -138,7 +139,7 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 4. **Model check against NASDAQ:** v0 counts every accepted E and how many of them target the head of their level *before* the fill (A1). There is no trading-hours gate. W1: 8,096,995 of 8,096,995 on 01302019 and 5,722,824 of 5,722,824 on 12302019. A miss means NASDAQ broke ref priority or v0 is wrong. C is excluded: a printable C fills at a price better than displayed and usually is not the head (25,684 of 152,304 printable C hit the smallest ref on 01302019; 12,888 of 91,408 on 12302019). This tests the priority model against NASDAQ, not v0-vs-vN.
 5. **Invariants on real days:** v0 violation counters all 0; global share reconciliation at EOF (Σ added [A + F + U-new] = Σ E + Σ C + Σ X + Σ D residual + Σ U-old residual + Σ live); crossed books classified and reported with examples, not waived.
 6. **Test pyramid:** golden fixtures for every field of all 23 types (hand-recorded expected values) → scenario tests per message/edge case → adversarial generator (3 symbols, 5 for v5, tied prices, same-price U, slot reuse, both printable flags) with v0-vs-vN diff after every op and a shrinker (v1 to v4; v5 is compared at cuts, §5.6) → **small-config tests** that the full day cannot reach: W=64 dense window, every ladder against `std::map` with a moving touch (`tests/ladder_test.cpp`), 2^6 ring, adversarial hash stress vs `unordered_map` with forced tag collisions, malformed-op cases → full-day diff on both days.
-7. **Mutation check:** the planted-bug list from council r1 (incl. U-keeps-head, backward-shift off-by-one) must each be caught by a named test: at its first-effect message where §6.2 applies, and for index-only mutants (ring eviction drop) by the hash/ring stress test. The wrong-anchor mutant is excluded: it preserves correctness by design and is tracked as a recenter-count observation. Kept as `scripts/mutants.py`, which CI runs. **W5 result:** the named tests catch all 64 planted bugs, 6 of them in v5. A row marked CHECK accepts any failed assertion in its test. The script does not measure the first affected frame.
+7. **Mutation check:** the planted-bug list from council r1 (incl. U-keeps-head, backward-shift off-by-one) must each be caught by a named test: at its first-effect message where §6.2 applies, and for index-only mutants (ring eviction drop) by the hash/ring stress test. The wrong-anchor mutant is excluded: it preserves correctness by design and is tracked as a recenter-count observation. Kept as `scripts/mutants.py`, which CI runs. **Result:** the named tests catch all 109 planted bugs, 16 of them in v5's book and 16 in its router and workers. A row marked CHECK accepts any failed assertion in its test. The script does not measure the first affected frame.
 8. **Independent cross-check:** W1 capability test of `bbalouki/itch` (decoder) and `groovg/itch-book` (book) at pinned commits. Compare TSV snapshots (L = level totals, R = per-order rows in FIFO rank, Z = counts) at timestamp cuts for AAPL/SPY/QQQ/TSLA full day and all symbols over [09:30, 10:00], built from file start. If a tool exposes only aggregates, the claim is limited to L2 for that tool. Unsupported comparisons are reported as gaps, not passes. **W1 result** (`docs/external-tools.md`): the adapters agreed on selected fields of A/F/E/C/X/D/U (excluding F attribution) across 12302019 and the first 6,000,000 frames of 01302019. `bbalouki/itch` has no book. `groovg/itch-book` supports level totals, counts and per-order quantity, but ranks by arrival rather than ascending ref (§5.2), so R rank and adapter-supplied MPID remain gaps. **W3 result:** `scripts/crosscheck.py` compares text rows byte for byte. `groovg/itch-book` equals collimate on every A/F/E/C/X/D/U message of both days (363,118,215 on 01302019, 263,241,937 on 12302019) and on the v3 book: AAPL, SPY, QQQ and TSLA every 5 minutes from 04:00 to 20:00, and all symbols every 5 minutes from 09:30 to 10:00 (20,125,637 and 19,839,484 rows). `bbalouki/itch` equals collimate on every field after the header, for one generated frame of each of the 23 types and every frame of both days.
 9. **Allocation guard:** "zero intercepted global `operator new` calls on the replay thread in the armed scope" — abort in tests, count in bench, applies to v2+ (v1's count is reported, never a rejection). One atomic counter covers all threads, so v5's router and workers are included; v0/diff observers excluded. Linked once into an unsanitized executable with a deliberate-allocation positive control; sanitizer jobs build without it. Does not claim to cover `malloc`/`mmap`/system libs.
 10. **Fuzzing:** libFuzzer on `scan` with seeds for every length, truncation, ±1 lengths, unknown tags, unaligned starts; every accessor forced into a checksum.
@@ -170,45 +171,50 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 - **Protocol:** verify input identity; preflight memory (mapping + arenas + slack + OS); fault in and touch everything; one untimed identical replay, verified; reset to identical logical state keeping pages resident; 5 accepted repetitions (≤10 attempts), each shown with median and range, no outlier deletion. Reject a trial on: nonzero Δmajor faults / Δpageins / Δdisk bytes read; any intercepted allocation (v2+); invalid timer; replay not completed; frame/update counts not exactly the frozen interval's (checked in release, assertions off); output mismatch; B1 sums ≠ the interval's reference totals. Log rejections. Cuts are frozen before timing; any preceding prefix is replayed untimed before each trial. Denominators: B1/B3/B4 per raw frame, B2 per update. Report minor faults, peak RSS, page-ins/compression.
 - **Mac tails:** exclusive end offsets of 64-frame batches built before timing; successive `mach_absolute_time` stamps at batch ends after an initial baseline (short remainder processed outside the histogram); report ns per 64 (p50/p99/p99.9/max) — labeled batch tails, never per-message. x86 (optional): serialized rdtsc pairs per message, empty-pair cost reported.
 - **Counters per headline row:** cycles/msg, instructions/msg, IPC, branch-misses/msg, L1D refills/msg (exact event names), plus allocs (0), peak RSS, bytes/live order, recenters, dataset hash, flags. x86 adds LLC/dTLB misses and MLP (`L1D_PEND_MISS`).
-- **Results.** Apple M5, Darwin 25.6, Apple Clang 21 `-O3`, on battery, Low Power Mode off, code 6f9825d. The first 4,499,999,989 bytes (147,387,197 frames) of 01302019, 5 accepted trials after a warm-up, none rejected. Every trial ended with v0's digest. v0 to v4 are B3 (`docs/bench/m5.txt`), v5 is B4 (`docs/bench/m5-v5.txt`).
+- **Results.** Apple M5, Darwin 25.6, Apple Clang 21 `-O3`, on mains power, Low Power Mode off, code f1c49f6. The first 4,499,999,989 bytes (147,387,197 frames) of 01302019, 5 accepted trials after a warm-up. Every trial ended with v0's digest. The only rejected trials are three of the first v4 run, which read from disk. v0 to v4 are B3 (`docs/bench/m5.txt`), v5 is B4 (`docs/bench/m5-v5.txt`).
 
-  | Book | Cores | ns/frame, median (range) | Million frames/s | Allocates |
+  | Book | Threads | ns/frame, median (range) | Million frames/s | Allocates |
   |---|---|---|---|---|
-  | v0 | 1 | 216.8 (214.9–218.6) | 4.6 | yes |
-  | v1 | 1 | 98.8 (98.5–99.0) | 10.1 | yes |
-  | v2 | 1 | 38.7 (38.6–39.0) | 25.8 | no |
-  | v2b | 1 | 30.1 (30.0–30.2) | 33.2 | no |
-  | v3 | 1 | 19.0 (18.9–19.1) | 52.6 | no |
-  | **v4** | 1 | **12.4 (12.4–12.6)** | **80.4** | no |
-  | **v5, 9 workers** | 10 | **2.58 (2.54–2.60)** | **387** | no |
+  | v0 | 1 | 209.4 (209.3–209.7) | 4.8 | yes |
+  | v1 | 1 | 95.5 (95.4–96.6) | 10.5 | yes |
+  | v2 | 1 | 37.8 (37.7–37.9) | 26.4 | no |
+  | v2b | 1 | 28.9 (28.8–29.0) | 34.6 | no |
+  | v3 | 1 | 17.8 (17.8–18.0) | 56.1 | no |
+  | **v4** | 1 | **10.8 (10.8–11.0)** | **92.3** | no |
+  | **v5, 3 workers** | 4 | **2.81 (2.81–2.82)** | **355** | no |
 
-  Each log has two runs of some books, and the table has the later one from its log. The other runs gave v3 18.6, v4 12.3 (`m5.txt`), 12.3 and 12.2 (`m5-v5.txt`), and v5 2.57. B1 (decode only) is 4.4 ns. DigestSink adds 0.6 ns to v4. B2 on the first 37,086,847 updates, in ns/update: v2b 29.9, v3 18.3, v4 13.9. The v4 distance sweep on that window: d=0 17.5, 1 15.9, 2 15.0, 4 13.8, 8 12.9, 16 12.8, 31 12.9.
-  Batches of 64 frames, in ns: v3 p50 1,208, p99 2,458, p99.9 4,166, max 161,583. v4 p50 791, p99 2,000, p99.9 3,625, max 196,791. These are batch times, not message latencies.
+  Each log has two runs of some books, and the table has the later one from its log. The other runs gave v3 17.7, v4 10.9 (`m5.txt`), 10.9 and 10.8 (`m5-v5.txt`), and v5 with 3 workers 2.82. B1 (decode only) is 4.4 ns. DigestSink adds 0.7 ns to v4. B2 on the first 37,086,847 updates, in ns/update: v2b 27.2, v3 16.4, v4 12.2. The v4 distance sweep on that window: d=0 15.5, 1 14.2, 2 13.3, 4 12.2, 8 11.5, 16 11.2, 31 11.3.
+  Batches of 64 frames, in ns: v3 p50 1,125, p99 2,208, p99.9 3,458, max 238,375. v4 p50 750, p99 1,708, p99.9 3,041, max 95,333. These are batch times, not message latencies.
 - **B4 (v5).** Timed from the start of `run` to the end of the last worker, so it includes waking the workers.
 
   | Workers | Threads | ns/frame, median (range) | Million frames/s per thread |
   |---|---|---|---|
-  | 1 | 2 | 14.9 (14.8–15.0) | 33.7 |
-  | 2 | 3 | 6.80 (6.73–6.85) | 49.0 |
-  | 3 | 4 | 4.70 (4.70–4.72) | 53.1 |
-  | 4 | 5 | 3.84 (3.83–3.87) | 52.1 |
-  | 6 | 7 | 3.01 (2.99–3.04) | 47.4 |
-  | 8 | 9 | 2.70 (2.68–2.83) | 41.2 |
-  | **9** | **10** | **2.58 (2.54–2.60)** | **38.7** |
-  | 10 | 11 | 2.65 (2.61–2.67) | 34.3 |
+  | 1 | 2 | 10.4 (10.4–10.5) | 48.0 |
+  | 2 | 3 | 3.52 (3.49–3.57) | 94.7 |
+  | **3** | **4** | **2.81 (2.81–2.82)** | **88.9** |
+  | 4 | 5 | 2.54 (2.54–2.67) | 78.7 |
+  | 6 | 7 | 2.22 (2.21–2.25) | 64.3 |
+  | 8 | 9 | 2.28 (2.24–2.29) | 48.7 |
+  | 9 | 10 | 2.24 (2.21–2.26) | 44.7 |
+  | 10 | 11 | 2.27 (2.18–2.35) | 40.1 |
 
-  - **Speedup.** v5 with 9 workers uses all 10 cores (4 fast, 6 slow) and is 4.8 times as fast as v4. Per core it is slower than v4. Peak memory is 5.46 GB against 5.10 GB for v4. Both include the 4.5 GB file window.
+  - **Speedup.** With 4 threads v5 is 3.9 times as fast as v4, so it does nearly as much per thread. The M5 has 4 fast cores. Threads beyond that run on slow ones, and past 6 workers nothing is gained.
+  - **One worker** has one partition, so the router can only help when it holds that partition itself. It is hardly faster than v4.
+  - **Limit.** With workers that only count frames, 3 workers take 1.72 ns on the small window, against 3.02 with the books. So with free books the router would cap v5 at about 580 million frames/s.
+  - **Memory.** Peak is 5.55 GB with 3 workers against 5.07 GB for v4. Both include the 4.5 GB file window.
   - **Limit.** @LIMIT@
   - **Heat.** v5 slows down when it runs without a pause, so each row follows a minute of rest.
-- **The speed work after W5.** PR #5 took 17.1 ns for v4 and, with 9 workers, 3.98 to 4.00 for v5 (its published row was 6.7 with 3 workers). Both v5 versions ran in turn on the headline window, and the new one took 2.72 to 2.74 before the last change, the larger ring of the single book. The largest parts, each timed in turn against the code before it on the small window:
+- **The speed work after W5.** PR #5 took 17.1 ns for v4 and, with 3 workers, 6.7 for v5. A first round (groups of four frames, larger or shifted reference rings, partitions that any worker can take) gave v4 12.4 and v5 4.70 with 3 workers. The second round aimed at 4 threads. Its steps on the headline window, each a development run of 3 rounds, except the first row:
 
-  | Change | v4 | v5, 9 workers |
-  |---|---|---|
-  | Groups of four frames, ladder hint | −10.8% | −5.4% |
-  | 2^24 reference slots instead of 2^22 | −12% | not used there |
-  | `ref >> 2` in the partitions' rings | 0 | −7.2% |
+  | v5, 3 workers | ns/frame |
+  |---|---|
+  | Before the round (published run) | 4.70 |
+  | The router applies messages too | 3.96 |
+  | 128 KB chunks, 9 partitions, ring blocks, hints 20 frames ahead | 3.20 |
+  | A book with its queues inside the price window (`TickBook`) | 2.90 |
+  | The router reads four lengths at a time | 2.83 |
 
-  The first round also added partitions that any worker can take, a faster router, and order removal that copies the order once.
+  The order pool that starts with every slot on its free list gave about 1% on the small window.
 - **Counters and what they show (W4).**
   `docs/bench/m5-counters.txt`, run as root on the W4 code (55c76fd), same window, none rejected. Medians per frame. **That code is older than the speed work, so these counts do not explain the current v3 to v5 times.** Counts include kernel work. Refills and load misses are `ARM_L1D_CACHE_REFILL` and `ARM_L1D_CACHE_LMISS_RD`.
 
@@ -229,34 +235,38 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
 
   **Conventions.** B3 and B4 check frames, the final digest and the live orders, not a separate update count. The median of an even number of trials is the upper middle one. `bench` checks disk reads with page-ins and bytes read on macOS, and with major faults everywhere.
   **Gaps.** `bench` does not report bytes per live order or memory compression. The full day does not fit in 16 GB with the books (A9), so the headline is this window. Full-day speed is not claimed.
-- **Recorded hypotheses (Gemini r1, to be confirmed or refuted):** M5 B3 credible 6.5–8.5 ns/msg (stretch 4.8–6.0), **not reached: v4 takes 12.4**; M5 B4 (1 router + 3 workers) 2.4–3.2 ns/msg aggregate, **not reached with 3 workers: 4.7. 9 workers reach 2.58**; router ceiling ~6 cycles/msg, **not shown: 2.3 ns with workers that only count frames, about 10 cycles at the 4.3 GHz of the counter run**. These are predictions, not claims.
-- **What did not work, and what did** (`scripts/experiments.py`, `docs/bench/m5-experiments.txt`). Each variant patches the shipped code. First 1,199,999,970 bytes of 01302019, medians of 3 rounds in ns/frame, with a rest before each run. v4 is 18.7 there, v4 with DigestSink 19.8, v2b 30.9 and v5 7.3.
+- **Recorded hypotheses (Gemini r1, to be confirmed or refuted):** M5 B3 credible 6.5–8.5 ns/msg (stretch 4.8–6.0), **not reached: v4 takes 10.8**; M5 B4 (1 router + 3 workers) 2.4–3.2 ns/msg aggregate, **reached: 2.81**; router ceiling ~6 cycles/msg, **not shown: 1.72 ns with workers that only count frames, about 7 cycles at the 4.3 GHz of the counter run**. These are predictions, not claims.
+- **What did not work, and what did** (`scripts/experiments.py`, `docs/bench/m5-experiments.txt`). Each variant patches the shipped code. First 1,199,999,970 bytes of 01302019, medians of 3 rounds in ns/frame, with a rest before each run. v5 has 3 workers. On this window v4 takes 11.07, v4 with DigestSink 11.65, v2b 27.52 and v5 3.02.
 
   | Variant | ns/frame | Shipped | |
   |---|---|---|---|
-  | v4, unlink that branches | 19.4 | 18.7 | the shipped unlink picks an address instead. It was adopted here |
-  | v4, W=64, 256, 512 | 21.6, 20.0, 19.3 | 18.7 | slower |
-  | v4, W=2048, 4096 | 18.4, 18.3 | 18.7 | 2% for two and four times the ladder memory |
-  | v4, no queue links (an L2 book) | 18.1 | 19.8 | keeping every order's queue place costs 1.7 ns, 8% |
-  | v4, test A, D, U or D, A before the switch | 18.8, 18.8 | 18.7 | no difference |
-  | v4, NEON scan of the price overflow | 18.4 | 18.7 | 2%, not worth ARM-only code that CI cannot test |
-  | v4, the same scan without intrinsics | 20.1 | 18.7 | slower |
-  | v2b, NEON scan of the sorted levels | 30.0 | 30.9 | 3%, same reason |
-  | v4, ThinLTO | 18.4 | 18.7 | 2% |
-  | v4, PGO trained on 12302019, and ThinLTO | 17.5 | 18.7 | 7%. Not in the published numbers, which need only `-O3` |
-  | v5, 4 KB chunks | 7.6 | 7.3 | slower |
-  | v5, 64 KB chunks, or rings of 8 or 256 chunks | 7.3 | 7.3 | within 1% |
-  | v5, 2^18 or 2^20 reference slots per shard | 8.4, 7.9 | 7.3 | slower |
-  | v5, FlatRefIndex without hints | 10.9 | 7.3 | slower |
+  | v5, v4's book in each partition | 3.50 | 3.02 | what `TickBook` is for |
+  | v5, router only routes | 3.31 | 3.02 | what helping is for |
+  | v5, W=512, 2048 | 3.13, 2.97 | 3.02 | 2% for twice the window memory |
+  | v5, 1, 2, 4 partitions per worker | 3.67, 3.10, 3.04 | 3.02 | 3 is shipped |
+  | v5, 32, 64, 256 KB chunks | 3.12, 3.08, 3.00 | 3.02 | 128 KB is shipped |
+  | v5, hints 8, 16, 24, 28 frames ahead | 3.20, 3.05, 2.99, 2.99 | 3.02 | 20 is shipped, 1% behind |
+  | v5, 2^20, 2^22 reference slots | 3.39, 3.10 | 3.02 | 2^23 is shipped |
+  | v5, slot from `ref`, not `ref >> 2` | 3.28 | 3.02 | slower |
+  | v4, W=64, 256, 512 | 14.27, 12.20, 11.46 | 11.07 | slower |
+  | v4, W=2048, 4096 | 10.90, 10.95 | 11.07 | 1 to 2% for two and four times the ladder memory |
+  | v4, 2^22, 2^23 reference slots | 12.78, 11.60 | 11.07 | 2^24 is shipped |
+  | v4, no queue links (an L2 book) | 10.63 | 11.65 | keeping every order's queue place costs 1.0 ns, 9% |
+  | v4, unlink that branches | 11.62 | 11.07 | slower |
+  | v4, groups of 2 | 11.89 | 11.07 | slower |
+  | v4, no ladder hint | 11.31 | 11.07 | slower |
+  | v4, linear or NEON scan of the price overflow | 11.76, 11.32 | 11.07 | slower |
+  | v2b, NEON scan of the sorted levels | 26.17 | 27.52 | 5%, not worth ARM-only code that CI cannot test |
+  | v4, ThinLTO, and with PGO trained on 12302019 | 10.98, 10.90 | 11.07 | 1 to 2%. Not in the published numbers, which need only `-O3` |
 
-  The prefetch distance sweep and DenseLadder against SortedLadder (v2b to v3) are above.
+  The prefetch distance sweep of v4 and DenseLadder against SortedLadder (v2b to v3) are above.
 - Build presets: `dev` (ASan+UBSan), `tsan`, `release`, `fuzz`. PGO is an experiment, not a preset.
 
 ## 8. Layout
 
 ```
-include/collimate/   wire.hpp  book.hpp (v0)  fast_book.hpp (v1+)  lookahead.hpp (v4)  sharded.hpp (v5)  event.hpp  sinks.hpp  verify.hpp  verify_sharded.hpp  measure.hpp  (header-only)
-apps/                replay (--book=v0|v1|v2|v2b|v3|v4|v5|diff), stats, dump (rows for the cross-check)
+include/collimate/   wire.hpp  book.hpp (v0)  fast_book.hpp (v1+)  lookahead.hpp (v4)  sharded.hpp, tick_book.hpp (v5)  event.hpp  sinks.hpp  verify.hpp  verify_sharded.hpp  measure.hpp  (header-only)
+apps/                replay (--book=v0|v1|v2|v2b|v3|v4|v5|v5x9|diff), stats, dump (rows for the cross-check)
 tests/ bench/ fuzz/ scripts/ (fetch.sh, mutants.py, crosscheck.py, ladder.sh, experiments.py)
 ```
 

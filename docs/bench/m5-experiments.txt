@@ -1,30 +1,37 @@
-# scripts/experiments.py on the first 1,199,999,970 bytes of 01302019, Apple M5, 2026-12-25, code 6f9825d, on battery
+# scripts/experiments.py on the first 1,199,999,970 bytes of 01302019, Apple M5, 2026-12-26, code f1c49f6, on mains power
 # 3 rounds of 3 trials. Each cell is the median, minimum or maximum of the 3 process medians.
-# v4 and v2b rows: --rest 5
 variant	ns_per_frame	min	max	shipped	min	max
-W=64	15.95	15.80	16.11	13.07	12.92	13.45
-W=256	14.00	13.82	14.00	13.07	12.92	13.45
-W=512	13.25	13.24	13.34	13.07	12.92	13.45
-W=2048	12.86	12.59	13.02	13.07	12.92	13.45
-W=4096	12.78	12.63	12.85	13.07	12.92	13.45
-unlink that branches	13.37	13.20	13.42	13.07	12.92	13.45
-no queue links (L2 only)	12.60	12.58	12.96	13.36	13.32	13.53
-linear scan of the overflow	13.62	13.39	13.63	13.07	12.92	13.45
-NEON scan of the overflow	13.15	13.03	13.18	13.07	12.92	13.45
-NEON scan of sorted levels, v2b	27.81	27.30	28.02	29.33	28.84	29.72
-no ladder hint	13.23	13.07	13.24	13.07	12.92	13.45
-dispatch groups of 2	13.66	13.64	13.73	13.07	12.92	13.45
-2^22 reference slots	14.41	14.23	14.46	13.07	12.92	13.45
-2^23 reference slots	13.72	13.52	13.75	13.07	12.92	13.45
-ThinLTO	12.86	12.69	12.88	13.07	12.92	13.45
-PGO and ThinLTO	12.63	12.55	12.66	13.07	12.92	13.45
-# v5 rows and the router limit: 9 workers, --rest 15
-variant	ns_per_frame	min	max	shipped	min	max
-v5, 16 KB chunks	2.95	2.89	2.97	2.69	2.64	2.73
-v5, 32 KB chunks	2.76	2.70	2.85	2.69	2.64	2.73
-v5, 1 partitions per worker	2.81	2.80	2.89	2.69	2.64	2.73
-v5, 3 partitions per worker	2.70	2.67	2.75	2.69	2.64	2.73
-v5, slot from the reference, not ref >> 2	2.81	2.80	2.81	2.69	2.64	2.73
-v5, 2^20 reference slots	2.77	2.72	2.80	2.69	2.64	2.73
-v5, FlatRefIndex, no hints	4.01	3.98	4.30	2.69	2.64	2.73
-limit: v5 router, workers discard	1.99	1.98	1.99	2.69	2.64	2.73
+W=64	14.27	14.22	14.32	11.07	11.05	11.40
+W=256	12.20	12.18	12.20	11.07	11.05	11.40
+W=512	11.46	11.45	11.89	11.07	11.05	11.40
+W=2048	10.90	10.89	10.91	11.07	11.05	11.40
+W=4096	10.95	10.94	10.96	11.07	11.05	11.40
+unlink that branches	11.62	11.61	11.62	11.07	11.05	11.40
+no queue links (L2 only)	10.63	10.61	10.63	11.65	11.64	11.66
+linear scan of the overflow	11.76	11.73	11.76	11.07	11.05	11.40
+NEON scan of the overflow	11.32	11.30	11.35	11.07	11.05	11.40
+NEON scan of sorted levels, v2b	26.17	26.05	26.77	27.52	27.49	27.60
+no ladder hint	11.31	11.31	11.37	11.07	11.05	11.40
+dispatch groups of 2	11.89	11.85	11.91	11.07	11.05	11.40
+2^22 reference slots	12.78	12.76	12.93	11.07	11.05	11.40
+2^23 reference slots	11.60	11.57	11.65	11.07	11.05	11.40
+ThinLTO	10.98	10.96	11.02	11.07	11.05	11.40
+PGO and ThinLTO	10.90	10.90	10.94	11.07	11.05	11.40
+v5, 32 KB chunks	3.12	3.11	3.12	3.02	3.01	3.03
+v5, 64 KB chunks	3.08	3.08	3.12	3.02	3.01	3.03
+v5, 256 KB chunks	3.00	2.98	3.00	3.02	3.01	3.03
+v5, 1 partitions per worker	3.67	3.65	3.70	3.02	3.01	3.03
+v5, 2 partitions per worker	3.10	3.09	3.17	3.02	3.01	3.03
+v5, 4 partitions per worker	3.04	3.04	3.05	3.02	3.01	3.03
+v5, hints 8 frames ahead	3.20	3.19	3.21	3.02	3.01	3.03
+v5, hints 16 frames ahead	3.05	3.04	3.07	3.02	3.01	3.03
+v5, hints 24 frames ahead	2.99	2.99	3.02	3.02	3.01	3.03
+v5, hints 28 frames ahead	2.99	2.98	3.01	3.02	3.01	3.03
+v5, W=512	3.13	3.13	3.13	3.02	3.01	3.03
+v5, W=2048	2.97	2.96	2.99	3.02	3.01	3.03
+v5, slot from the reference, not ref >> 2	3.28	3.28	3.29	3.02	3.01	3.03
+v5, 2^20 reference slots	3.39	3.36	3.39	3.02	3.01	3.03
+v5, 2^22 reference slots	3.10	3.09	3.11	3.02	3.01	3.03
+v5, v4's book in each partition	3.50	3.49	3.52	3.02	3.01	3.03
+v5, router only routes	3.31	3.31	3.32	3.02	3.01	3.03
+limit: v5 router, workers discard	1.72	1.70	1.72	3.02	3.01	3.03
