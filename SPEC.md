@@ -202,7 +202,6 @@ Branch prediction is a possible cause. The ring decodes, then branches on the ty
   - **One worker** has one partition, so the router can only help when it holds that partition itself. It is hardly faster than v4.
   - **Limit.** With workers that only count frames, 3 workers take 1.72 ns on the small window, against 3.02 with the books. So with free books the router would cap v5 at about 580 million frames/s.
   - **Memory.** Peak is 5.55 GB with 3 workers against 5.07 GB for v4. Both include the 4.5 GB file window.
-  - **Limit.** @LIMIT@
   - **Heat.** v5 slows down when it runs without a pause, so each row follows a minute of rest.
 - **The speed work after W5.** PR #5 took 17.1 ns for v4 and, with 3 workers, 6.7 for v5. A first round (groups of four frames, larger or shifted reference rings, partitions that any worker can take) gave v4 12.4 and v5 4.70 with 3 workers. The second round aimed at 4 threads. Its steps on the headline window, each a development run of 3 rounds, except the first row:
 
